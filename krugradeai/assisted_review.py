@@ -2,6 +2,9 @@
 import json
 from typing import Literal
 
+from pydantic import ValidationError
+from krugradeai.codex_provider import CodexOutputError
+
 from krugradeai.grader import AIAdjudicatedGrade, HumanReviewRequired
 from krugradeai.models import Contract, GraderOutput, GradingRecord, Text
 from krugradeai.reflector import LLMReflector
@@ -85,7 +88,15 @@ class AssistedReflector:
                     "required if evidence is insufficient. Never invent criterion labels, teacher policy "
                     "or an adaptation to ensure guideline generation. Original assessment:\n"
                     + review.model_dump_json()+"\n"+prompt)
-        diagnostic = LLMReflector(DiagnosticPrompt()).reflect(request)
+        try:
+            diagnostic = LLMReflector(DiagnosticPrompt()).reflect(request)
+        except (ValidationError, CodexOutputError, json.JSONDecodeError) as error:
+            # The primary review has already passed validation. A rejected second
+            # opinion supplies no evidence and cannot clear the original review.
+            audit(self.path, grading, stage="reflector", decision="unresolved",
+                  diagnostic_status="invalid_output", error_type=type(error).__name__,
+                  diagnostics=getattr(error, "safe_diagnostics", ()))
+            return review
         supported = any(f.status=="supported" and f.category=="grader_error" and f.adaptation_suggestion
                         for f in diagnostic.findings)
         resolved = supported and not diagnostic.human_review_required

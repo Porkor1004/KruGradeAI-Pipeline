@@ -13,7 +13,7 @@ from krugradeai.models import (
 
 NonnegativeInt = Annotated[int, Field(ge=0, strict=True)]
 PositiveInt = Annotated[int, Field(ge=1, strict=True)]
-StopReason = Literal["max_iterations", "no_change", "no_discrepancies", "agent_failure", "human_review", "patience"]
+StopReason = Literal["max_iterations", "no_change", "no_discrepancies", "agent_failure", "human_review", "insufficient_evidence", "patience"]
 Stage = Literal["grader", "reflector", "refiner", "integrity"]
 
 
@@ -31,10 +31,18 @@ class RecordProvenance(Contract):
     ocr_review_origin: Literal['human', 'ai', 'unknown'] | None = None
     rubric_origin: Literal['teacher_supplied', 'ai_generated', 'unknown'] | None = None
     source_dataset: Literal['zip', 'untitled'] | None = None
+    source_filename: Text | None = None
+    worksheet: Text | None = None
+    physical_row: int | None = Field(default=None, ge=1)
+    source_member: Text | None = None
+    rubric_scope: Text | None = None
+    missing_evidence: tuple[Text, ...] = ()
+    partition: Literal['development','validation','test','unscored','quarantined'] | None = None
     source_response_id: Text | None = None
     response_id: Text | None = None
     benchmark_eligible: bool | None = None
     benchmark_evidence: tuple[Text, ...] = ()
+    provenance_evidence: Literal['source_owner_attestation'] | None = None
     score_evidence: tuple[Text, ...] = ()
 
     @model_validator(mode='after')
@@ -80,6 +88,7 @@ class ValidationRecord(DevelopmentRecord):
 
 
 class ValidationConfig(Contract):
+    allow_provisional_labels: bool = False
     primary_metric: Literal["mae", "normalized_mae"] = "mae"
     patience: PositiveInt = 2
     min_delta: Score = Decimal(0)

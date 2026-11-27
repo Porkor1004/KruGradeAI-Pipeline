@@ -65,7 +65,7 @@ class CodexSchemaRegressionTests(unittest.TestCase):
     def test_invocation_and_configuration_errors_are_distinct(self):
         cases = (("error: unexpected argument '--private-flag' found", "invocation"),
                  ("Error loading config: SECRET_VALUE", "configuration"),
-                 ("The selected model is not supported with ChatGPT", "configuration"))
+                 ("The selected model is not supported with ChatGPT", "unsupported_model"))
         for diagnostic, stage in cases:
             with self.subTest(stage=stage):
                 error = transport._process_error(1, diagnostic)

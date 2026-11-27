@@ -15,10 +15,95 @@ from krugradeai.schema_mock import SchemaMockProvider
 from krugradeai.prompts import GRADING_PROMPT
 
 
+def verify_authorized(prepared, raw):
+    """Reconcile physical inputs with every partition. Never invoke a grader."""
+    from krugradeai.cohort import trusted_manifest
+    from krugradeai.corrected_dataset import PARTITIONS, verify
+    from krugradeai.real_data import AUDITED_HASHES, WORKBOOK, WORKSHEET, authorized_rows, _decimal
+    import zipfile
+
+    prepared, raw = Path(prepared), Path(raw)
+    manifest = trusted_manifest(prepared / "manifest.json")
+    policy = json.loads((prepared / "owner-provenance-policy.json").read_bytes())
+    if (policy["id"] != OWNER_POLICY or digest(canonical(policy).encode()) != manifest["policy_sha256"]
+            or manifest["input_sha256"][WORKBOOK] != AUDITED_HASHES["human"]):
+        raise ValueError("Source attestation does not match the authorized workbook and policy")
+    expected = {}
+    for name, checksum in manifest["input_sha256"].items():
+        if digest((raw / name).read_bytes()) != checksum:
+            raise ValueError("Source hash mismatch")
+    for n, row in authorized_rows(raw / WORKBOOK):
+        expected[(WORKBOOK, WORKSHEET, n)] = row
+    archive = "training-groups-signal320.zip"
+    with zipfile.ZipFile(raw / archive) as z:
+        for member in z.namelist():
+            if member.endswith(("/01_source_reviewed/training.jsonl", "/02_ai_augmented/training.jsonl")):
+                for n, line in enumerate(z.read(member).splitlines(), 1):
+                    if line.strip():
+                        expected[(archive, member, n)] = json.loads(line)
+    rows = [json.loads(line) for line in (prepared / "master.jsonl").read_text(encoding="utf8").splitlines()]
+    verify(rows)
+    ids = {r["id"]: r for r in rows}
+    for row in rows:
+        key = row["source_filename"], row["worksheet"] or row["source_member"], row["physical_row"]
+        original = expected.pop(key, None)
+        if original != row["raw"] or row["response_id"] != original["response_id"]:
+            raise ValueError("Ledger differs from physical source")
+        if row["source_dataset"] == "untitled" and (row["worksheet"] != WORKSHEET
+                or row["score_evidence"] != [row["locator"] + "#expected_score"]
+                or row["locator"] != f"{WORKBOOK}!{WORKSHEET}:{row['physical_row']}"
+                or row["benchmark_evidence"] != [OWNER_POLICY]
+                or row["provenance_evidence"] != "source_owner_attestation"
+                or row["answer_origin"] != "original_student" or row["score_origin"] != "original_ta"
+                or row["ocr_review_origin"] != "human"
+                or _decimal(row["score"]) != _decimal(original["expected_score"])):
+            raise ValueError("Unauthorized supporting evidence")
+    if expected or set(ids) != set(manifest["records"]):
+        raise ValueError("Incomplete source inventory")
+    seen = set()
+    counts = {}
+    for split in PARTITIONS:
+        content = (prepared / (split + ".jsonl")).read_bytes()
+        if digest(content) != manifest["partitions"][split]:
+            raise ValueError("Partition hash mismatch")
+        counts[split] = 0
+        for line in content.splitlines():
+            row = json.loads(line)
+            rid = row["id"]
+            entry = manifest["records"][rid]
+            if (rid in seen or entry["partition"] != split or ids[rid]["partition"] != split
+                    or digest(canonical(row).encode()) != entry["sha256"]):
+                raise ValueError("Partition membership mismatch")
+            seen.add(rid)
+            if split in ("development", "validation", "test"):
+                ledger = ids[rid]
+                p = row["provenance"]
+                for key in ("worksheet", "physical_row", "source_filename", "source_member",
+                            "answer_origin", "score_origin", "ocr_review_origin", "score_evidence",
+                            "benchmark_evidence", "provenance_evidence", "split_group"):
+                    if p[key] != ledger.get(key):
+                        raise ValueError("Split provenance differs from the source ledger")
+                if _decimal(row["ta_output"]["total_score"]) != _decimal(ledger["score"]):
+                    raise ValueError("Partition label differs from source")
+            counts[split] += 1
+    if seen != set(ids):
+        raise ValueError("Partition reconciliation failed")
+    return dict(source_rows=len(rows), partitions=counts, excluded_rows=0,
+                cross_partition_groups=0, evaluation_calls=0, optimization_calls=0)
+
+
 def audit(prepared, output, historical):
-    prepared,out,historical=Path(prepared).resolve(),Path(output).resolve(),Path(historical).resolve()
+    prepared,out=Path(prepared).resolve(),Path(output).resolve()
     if out.exists(): raise FileExistsError('Fresh offline output required')
     summary=json.loads((prepared/'audit.json').read_text(encoding='utf-8'))
+    if summary.get("experiment_version") == OWNER_POLICY:
+        raw = Path(next(iter(summary["input_sha256"]))).parent
+        result = verify_authorized(prepared, raw)
+        out.mkdir(parents=True)
+        (out / "verification.json").write_text(canonical(result), encoding="utf8")
+        return result
+    if historical is None: raise ValueError('Historical audit requires --historical')
+    historical=Path(historical).resolve()
     rows=[json.loads(s) for s in (prepared/'master.jsonl').read_text(encoding='utf-8').splitlines()]
     parts={}
     for s,cls in [('development',DevelopmentRecord),('validation',ValidationRecord),('test',HeldoutRecord)]:
@@ -145,9 +230,9 @@ def audit(prepared, output, historical):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--prepared',required=True);p.add_argument('--output-dir',required=True);p.add_argument('--historical',required=True)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--prepared',required=True);p.add_argument('--output-dir',required=True);p.add_argument('--historical')
     a=p.parse_args();r=audit(a.prepared,a.output_dir,a.historical)
-    print(json.dumps(dict(status='offline_checks_passed',evaluation_calls=r['evaluation_mock_calls'],live_calls=0)))
+    print(json.dumps(dict(status='offline_checks_passed',evaluation_calls=r.get('evaluation_mock_calls',r.get('evaluation_calls')),live_calls=0)))
 
 
 if __name__=='__main__': main()

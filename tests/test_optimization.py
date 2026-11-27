@@ -161,6 +161,32 @@ class OptimizationTests(unittest.TestCase):
         self.assertIsNone(history.records[0].grading)
         self.assertEqual(history.human_reviews[0].reasons, ("OCR unclear",))
 
+    def test_unresolved_human_review_does_not_block_other_development_evidence(self):
+        records = [development("reviewed"), development("usable")]
+        refiner = ScriptedRefiner((candidate(),))
+        checkpoints = []
+        output = OptimizationLoop(grader=ScriptedGrader([HumanReviewRequired("ambiguous scan"), "2"]),
+            reflector=ScriptedReflector(), refiner=refiner, max_iterations=1,
+            review_policy="continue_with_evidence", checkpoint_observer=lambda scope, row: checkpoints.append((scope, row))).run(records)
+        path = output.paths[0]
+        self.assertEqual(path.final_version, 1)
+        self.assertEqual(path.stop_reason, "max_iterations")
+        self.assertEqual(len(refiner.requests), 1)
+        self.assertEqual(len(refiner.requests[0].additional_reflections), 0)
+        self.assertEqual(path.history[0].human_reviews[0].record_id, "reviewed")
+        self.assertIsNone(path.history[0].records[0].grading)
+        self.assertEqual(len(checkpoints), 1)
+
+    def test_provider_failure_isolated_when_other_development_has_valid_reflection(self):
+        refiner = ScriptedRefiner((candidate(),))
+        output = OptimizationLoop(grader=ScriptedGrader([RuntimeError("private"), "2"]),
+            reflector=ScriptedReflector(), refiner=refiner, max_iterations=1,
+            review_policy="continue_with_evidence").run([development("failed"), development("usable")])
+        path = output.paths[0]
+        self.assertEqual(path.final_version, 1)
+        self.assertEqual(path.history[0].failures[0].record_id, "failed")
+        self.assertEqual(len(refiner.requests), 1)
+
     def test_reflector_failure_preserves_successful_grade(self):
         output = loop(reflector=ScriptedReflector(error=ValueError("PRIVATE"))).run([development()])
         history = output.paths[0].history[0]

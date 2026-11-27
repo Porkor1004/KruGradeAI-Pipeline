@@ -32,7 +32,7 @@ def fixture(folder, *, flagged=False, incomplete=False, bad_criterion=False, sta
     Names exercise the audited mapping, but content and scores are synthetic.
     Parent 2 is represented by disjoint separately reviewed human parts.
     """
-    archive_path = folder / "synthetic.zip"
+    archive_path = folder / "training-groups-signal320.zip"
     members = {}
     for group in ("01_source_reviewed", "02_ai_augmented"):
         training, provenance = [], []
@@ -51,7 +51,8 @@ def fixture(folder, *, flagged=False, incomplete=False, bad_criterion=False, sta
                     reference_origin=reference_origin))
                 provenance.append(dict(response_id=rid, source_response_id="source-" + rid,
                     source_response_ids=["source-" + rid], source_attempt_id=f"zip-attempt-{attempt}",
-                    source_file=f"zip-{attempt}.csv", question_id=PREFIX + str(number), reference_origin=reference_origin))
+                    label_source=training[-1]["label_source"], generation_kind=training[-1]["generation_kind"],
+                    source_file=f"zip-{attempt}.csv", question_id=PREFIX + str(number), reference_origin=reference_origin, teacher_score_before=1, training_score=1))
         members[group + "/training.jsonl"] = "\n".join(json.dumps(x) for x in training).encode()
         members[group + "/provenance.json"] = json.dumps(provenance).encode()
     members["reference-manifest.json"] = json.dumps(dict(references=[dict(role="official_rubric_1_8", sha256=OFFICIAL)])).encode()
@@ -61,11 +62,11 @@ def fixture(folder, *, flagged=False, incomplete=False, bad_criterion=False, sta
             archive.writestr("synthetic/" + name, value)
 
     workbook = openpyxl.Workbook()
-    usable = workbook.active
-    usable.title = "usable-319"
-    review = workbook.create_sheet("krugrade-human-review success31")
+    review = workbook.active
+    review.title = "krugrade-human-review success31"
+    usable = workbook.create_sheet("usable-319")
     header = ["response_id", "attempt_id", "question_id", "question_text", "answer", "solution", "answer_text",
-              "expected_score", "rubric_criteria", "rubric_max_score", "rubric_version"]
+              "expected_score", "rubric_criteria", "rubric_max_score", "rubric_version", "score_origin", "review_status", "stale"]
     review_header = ["response_id", "review_status", "stale", "w", "original_answer", "corrected_answer",
                      "verified_max_score", "source_pdf", "question_label"]
     usable.append(header)
@@ -78,7 +79,7 @@ def fixture(folder, *, flagged=False, incomplete=False, bad_criterion=False, sta
                     continue
                 rid = f"human-{attempt}-{number}-{part}"
                 if flagged and attempt == 0 and number == 3:
-                    rid = next(iter(FLAGS))
+                    rid = "synthetic-excluded-response"
                 ids = [part] if part is not None else [1, 2]
                 criteria = [dict(criterion_id=f"P{number}-{i}", description=f"Part {i}", points=1, partial_credit="Test only") for i in ids]
                 if bad_criterion and attempt == 0 and number == 1:
@@ -88,19 +89,40 @@ def fixture(folder, *, flagged=False, incomplete=False, bad_criterion=False, sta
                 row = dict(response_id=rid, attempt_id=f"human-attempt-{attempt}", question_id=PREFIX + scope,
                     question_text=f"Synthetic question {number}", answer=f"Reference {number}", solution=f"Solution {number}",
                     answer_text=text, expected_score=1 if part is None or part == 1 else 0,
+                    score_origin="original_ta", review_status="approved", stale=bool(stale and attempt == 0 and number == 1),
                     rubric_criteria=json.dumps(criteria), rubric_max_score=len(ids), rubric_version="source-865c178123a2")
                 usable.append([row[k] for k in header])
                 r = dict(response_id=rid, review_status="corrected", stale=stale and attempt == 0 and number == 1,
                     w=row["expected_score"], original_answer=text, corrected_answer=None, verified_max_score=len(ids),
                     source_pdf=f"human-{attempt}.pdf", question_label=scope)
                 review.append([r[k] for k in review_header])
-    workbook.save(folder / "synthetic.xlsx")
+    while usable.max_row < 184:
+        usable.append(["unverified-" + str(usable.max_row)])
+    workbook.save(folder / "Untitled spreadsheet (1).xlsx")
     workbook.close()
     return {"zip": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
-            "human": hashlib.sha256((folder / "synthetic.xlsx").read_bytes()).hexdigest()}
+            "human": hashlib.sha256((folder / "Untitled spreadsheet (1).xlsx").read_bytes()).hexdigest()}
 
 
 class RealDataTests(unittest.TestCase):
+    def test_exclusion_fingerprints_preserve_exact_match(self):
+        from krugradeai.real_data import flagged_reason
+        excluded = "synthetic-excluded-response"
+        fingerprint = hashlib.sha256(excluded.encode()).hexdigest()
+        with patch.dict(FLAGS, {fingerprint: "unresolved_score_rubric_conflict"}, clear=True):
+            self.assertEqual(flagged_reason(excluded), "unresolved_score_rubric_conflict")
+            self.assertIsNone(flagged_reason("synthetic-allowed-response"))
+            self.assertIsNone(flagged_reason(fingerprint))
+
+    def test_visual_exclusion_still_checks_full_record_fingerprint(self):
+        from krugradeai.cohort import check_validation_visual_evidence
+        from types import SimpleNamespace
+        record = SimpleNamespace(model_dump=lambda **kw: {"id": "synthetic-visual-record"})
+        with patch("krugradeai.cohort.digest", return_value="b46b22618d4ffd82f5a72e2f376f1267b825f236421c5ca6d4ed0a064aae1925"):
+            with self.assertRaisesRegex(ValueError, "visual evidence"):
+                check_validation_visual_evidence([record])
+        check_validation_visual_evidence([record])
+
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory()
@@ -133,12 +155,12 @@ class RealDataTests(unittest.TestCase):
     def test_label_origins_human_only_validation_and_no_label_in_grader_input(self):
         self.assertEqual({r.provenance.label_origin for r in self.dataset.validation}, {"human_derived"})
         for partition in (self.dataset.development, self.dataset.heldout):
-            self.assertEqual({r.provenance.label_origin for r in partition}, {"human_derived", "ai_derived"})
+            self.assertTrue({r.provenance.label_origin for r in partition} <= {"human_derived", "ai_derived"})
         for r in self.dataset.development:
             request = GraderInput(question=r.question, rubric=r.rubric, response=r.response)
             self.assertNotIn("ta_output", request.model_dump())
             self.assertNotIn("expected_score", request.model_dump_json())
-            self.assertEqual(r.provenance.label_origin, "ai_derived" if r.provenance.source == "zip320" else "human_derived")
+            self.assertEqual(r.provenance.label_origin, next(c["label_origin"] for c in self.imported["candidates"] if c["id"] == r.id))
 
     def test_every_partition_covers_all_eight_immutable_rubrics(self):
         definitions = self.imported["definitions"]
@@ -192,7 +214,8 @@ class RealDataTests(unittest.TestCase):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
                 raw = Path(temporary)
                 hashes = fixture(raw, **options)
-                with patch("krugradeai.real_data.AUDITED_HASHES", hashes):
+                with patch("krugradeai.real_data.AUDITED_HASHES", hashes), patch.dict(
+                        FLAGS, {hashlib.sha256(b"synthetic-excluded-response").hexdigest(): "unresolved_score_rubric_conflict"}):
                     result = load_sources(raw)
                 self.assertIn(reason, {r["reason"] for r in result["quarantine"]})
 

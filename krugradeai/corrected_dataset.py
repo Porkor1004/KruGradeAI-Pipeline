@@ -10,22 +10,20 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import random
-import re
 import zipfile
 
-from krugradeai.real_data import canonical, digest, _definition, _decimal, _answer, _marked, FLAGS
+from krugradeai.real_data import AUDITED_HASHES, WORKBOOK, WORKSHEET, authorized_rows, canonical, digest, _definition, _decimal, _answer, _marked, flagged_reason
 from krugradeai.full_dataset import normalize
 from krugradeai.models import Question, Rubric, StudentResponse, TAReference
 from krugradeai.optimization_models import DevelopmentRecord, ValidationRecord, RecordProvenance
 from krugradeai.experiment_models import HeldoutRecord
 
-OWNER_POLICY = 'dataset-owner-clarification-2026-11-07'
-OWNER_STATEMENT = ('Original examinations and original scores were TA graded. ZIP OCR was AI reviewed; '
-                   'Untitled OCR was human reviewed. Augmented/synthetic ZIP targets retain their explicit AI label source. '
-                   'Blank reviewer identities do not negate this owner evidence. Reviewed w scores are human-reviewed '
-                   'readings/corrections of TA scores under this declaration; original_score may be an absent pre-review OCR field. '
-                   'This does not authenticate source scans or every transcription independently.')
-PREFIX = 'com-eng-math-ii-2026-1-p'
+OWNER_POLICY = "authorized-usable-319-v3"
+OWNER_STATEMENT = ("The dataset owner attests that all 183 answers on the specified final worksheet "
+                   "are original student work and each expected_score is the actual TA/instructor grade. "
+                   "These origins are owner-attested; independent authentication was not performed. "
+                   "Human OCR review follows the earlier owner declaration. ZIP classifications follow member provenance.")
+PARTITIONS = ("development", "validation", "test", "unscored", "quarantined")
 
 
 def zip_origins(item, prov):
@@ -54,12 +52,13 @@ def to_record(r, split):
     q, rubric = r['definition']
     cls = {'development':DevelopmentRecord,'validation':ValidationRecord,'test':HeldoutRecord}[split]
     fields = ('answer_origin','score_origin','ocr_review_origin','rubric_origin','source_dataset','source_response_id',
-              'response_id','benchmark_eligible','benchmark_evidence','score_evidence')
+              'response_id','benchmark_eligible','benchmark_evidence','score_evidence',
+              'source_filename','worksheet','physical_row','source_member','missing_evidence','rubric_scope','provenance_evidence')
     return cls(id=r['id'],question=q,rubric=rubric,response=StudentResponse(id=r['id'],question_id=q.id,text=_answer(r['text'])),
                ta_output=TAReference(total_score=r['score']),provenance=RecordProvenance(source=r['source_dataset'],item_id=r['id'],
                label_origin='human_derived' if r['score_origin']=='original_ta' else 'ai_derived',
                split_group=r['split_group'],source_ids=tuple(r['source_ids']),generation_kind=r['generation_kind'],reference_origin=r['rubric_origin'],
-               **{k:r[k] for k in fields}))
+               partition=split, **{k:r.get(k) for k in fields}))
 
 
 def definition_for(row, definitions):
@@ -141,7 +140,9 @@ def split_rows(rows, seed=731107):
     groups=defaultdict(list)
     for r in rows:
         if r['category']=='supervised': groups[r['split_group']].append(r)
-    if not groups: raise ValueError('No supervised records')
+    if not groups:
+        for r in rows: r['partition']=r['category']
+        return dict(seed=seed,search_trials=0,validation_eligible_components=0,rubric_scopes=0)
     allowed_val={g for g,rs in groups.items() if all(r['benchmark_eligible'] and r['source_dataset']=='untitled' for r in rs)}
     # Score independent randomized search: target sizes, source balance and scope
     # coverage. No target score, model prediction or past outcome enters search.
@@ -156,7 +157,7 @@ def split_rows(rows, seed=731107):
         missing_val=len(cover['development']-cover['validation'])
         missing_dev=len((cover['validation']|cover['test'])-cover['development'])
         return (10000*missing_dev+1000*missing_val+
-                sum(abs(n[s]-ratio*total) for s,ratio in [('development',.7),('validation',.15),('test',.15)])+
+                sum(abs(n[s]-ratio*total) for s,ratio in [('development',.7 if allowed_val else .85),('validation',.15 if allowed_val else 0),('test',.15)])+
                 .35*(abs(src['development']['zip']-.8*n['development'])+abs(src['test']['untitled']-.8*n['test'])))
     rng=random.Random(seed); best=None
     keys=sorted(groups)
@@ -183,14 +184,17 @@ def split_rows(rows, seed=731107):
 
 
 def prepare(raw_dir, output):
-    import openpyxl
     raw,out=Path(raw_dir).resolve(),Path(output).resolve()
     if out.exists(): raise FileExistsError('Fresh experiment directory required')
     archive=raw/'training-groups-signal320.zip'
-    books=[p for p in raw.glob('*.xlsx') if 'untitled' in p.name.casefold()]
-    if len(books)!=1: raise ValueError('Expected one complete Untitled carrier')
-    book=books[0]
+    book=raw/WORKBOOK
+    sheet_rows=authorized_rows(book)
     hashes={str(p):digest(p.read_bytes()) for p in (archive,book)}
+    attested = hashes[str(book)] == AUDITED_HASHES["human"]
+    policy = dict(id=OWNER_POLICY, statement=OWNER_STATEMENT, workbook=WORKBOOK,
+                  worksheet=WORKSHEET, workbook_sha256=AUDITED_HASHES["human"],
+                  reference_score_column="expected_score", provenance_evidence="source_owner_attestation",
+                  independently_authenticated=False)
     rows,definitions,documents=[],{},{}
     with zipfile.ZipFile(archive) as z:
         prefix=next(n[:-9] for n in z.namelist() if n.endswith('/README.md'))
@@ -204,9 +208,9 @@ def prepare(raw_dir, output):
         for group in ('01_source_reviewed','02_ai_augmented'):
             ps=json.loads(documents[prefix+group+'/provenance.json'])
             prov={p['response_id']:p for p in ps}
-            items=[json.loads(s) for s in z.read(prefix+group+'/training.jsonl').decode('utf-8').splitlines() if s.strip()]
+            items=[(n,json.loads(s)) for n,s in enumerate(z.read(prefix+group+'/training.jsonl').decode('utf-8').splitlines(),1) if s.strip()]
             if len(items)!=manifest['groups'][group]['rows'] or len(prov)!=len(ps): raise ValueError('ZIP inventory/provenance identity mismatch')
-            for n,item in enumerate(items,1):
+            for n,item in items:
                 p=prov[item['response_id']]; inp=item['input']
                 if item['reference_origin']=='teacher_supplied':
                     definition=_definition(inp)
@@ -215,8 +219,10 @@ def prepare(raw_dir, output):
                 loaded.append((group,n,item,p))
         for group,n,item,p in loaded:
             inp=item['input']; answer,score_origin=zip_origins(item,p)
-            r=base(f'zip:{group}:{n}','zip',f'{archive.name}!{group}/training.jsonl:{n}',item,item['response_id'],inp['question_id'],inp.get('answer_text'))
-            r.update(provenance=p,source_response_id=item['source_response_id'],source_ids=sorted(set([item['response_id'],item['source_response_id'],*p['source_response_ids']])),
+            r=base(f'zip:{group}:{n}','zip',f'{archive.name}!{prefix}{group}/training.jsonl:{n}',item,item['response_id'],inp['question_id'],inp.get('answer_text'))
+            r.update(source_filename=archive.name, worksheet=None, physical_row=n, source_member=prefix+group+'/training.jsonl',
+                     rubric_scope=inp['question_id'],missing_evidence=[] if score_origin in ('original_ta','ai_generated') else ['score origin'],
+                     provenance=p,source_response_id=item['source_response_id'],source_ids=sorted(set([item['response_id'],item['source_response_id'],*p['source_response_ids']])),
                      attempt=item['split_group'],source_file=p['source_file'],answer_origin=answer,score_origin=score_origin,ocr_review_origin='ai',
                      generation_kind=item['generation_kind'],rubric_origin='teacher_supplied' if item['reference_origin']=='teacher_supplied' else 'ai_generated',
                      score=item.get('target',{}).get('score'),score_evidence=[r['locator']+'#target.score',r['locator']+'#label_source','provenance.teacher_score_before','provenance.training_score',OWNER_POLICY],
@@ -226,96 +232,89 @@ def prepare(raw_dir, output):
                 if any(item.get(k)!=p.get(k) for k in ('label_source','generation_kind','reference_origin')) or _decimal(r['score'])!=_decimal(p.get('training_score')): raise ValueError('inconsistent_source_target_provenance')
                 if r['rubric_origin']!='teacher_supplied': raise ValueError('Q9_Q10_AI_generated_rubric_separate_unscored')
                 r['definition']=definitions[r['question_id']]
+                r['rubric_scope']=r['definition'][1].id
                 validate(r)
             except (ValueError,KeyError,TypeError) as e: r['reason']=str(e)
             rows.append(r)
     if len(rows)!=manifest['total_rows']: raise ValueError('ZIP total mismatch')
-    w=openpyxl.load_workbook(book,read_only=True,data_only=True); sheets={}
-    try:
-        for s in w:
-            it=iter(s.values); header=next(it,())
-            sheets[s.title]=[(n,{str(k):v for k,v in zip(header,vals) if k is not None}) for n,vals in enumerate(it,2) if any(v is not None for v in vals)]
-    finally: w.close()
-    reviews={d['response_id']:(n,d) for n,d in sheets['krugrade-human-review success31']}
-    if len(reviews)!=len(sheets['krugrade-human-review success31']): raise ValueError('Duplicate review identities')
-    scope_definitions=definitions.copy()
-    for _,d in sheets['usable-319']:
+    for n,d in sheet_rows:
+        rid=d['response_id']
+        qid=d.get('question_id') or ''
+        r=base(f'untitled:{WORKSHEET}:{n}','untitled',f'{book.name}!{WORKSHEET}:{n}',d,rid,qid,d.get('answer_text'))
+        score=d.get('expected_score')
+        r.update(source_filename=book.name, worksheet=WORKSHEET, physical_row=n, source_member=None,
+                 source_response_id=rid, source_ids=[rid], attempt=d.get('attempt_id'), score=score,
+                 answer_origin=d.get('response_origin') or 'unknown', ocr_review_origin='human',
+                 generation_kind=d.get('response_origin') or 'unknown',
+                 score_origin='missing' if score is None else 'unknown',
+                 score_evidence=[r['locator']+'#expected_score'],
+                 missing_evidence=['row-level score authorship', 'row-level OCR reviewer'],
+                 benchmark_evidence=[OWNER_POLICY], rubric_scope=qid)
+        if r['answer_origin']=='unknown':
+            r['missing_evidence'].append('row-level answer origin')
+        if attested:
+            r.update(answer_origin='original_student', generation_kind='original_student_response',
+                     score_origin='original_ta' if score is not None else 'missing',
+                     provenance_evidence='source_owner_attestation', missing_evidence=['row-level OCR reviewer'])
         try:
-            definition=definition_for(d,definitions)
-            if d['question_id'] in scope_definitions and scope_definitions[d['question_id']]!=definition: raise ValueError('Conflicting scope')
-            scope_definitions[d['question_id']]=definition
-        except (ValueError,KeyError,TypeError): pass
-    seen={}
-    for sheet in sorted(sheets,key=lambda s:(s!='usable-319',s)):
-        for n,d in sheets[sheet]:
-            rid=d.get('response_id'); review=reviews.get(rid); evidence=review[1] if review else None
-            is_review=sheet=='krugrade-human-review success31'
-            qid=d.get('question_id') or d.get('corrected_question_id') or d.get('original_question_id') or ''
-            if is_review and not qid:
-                label=str(d.get('corrected_question_label') or d.get('question_label') or '')
-                match=re.fullmatch(r'(\d+)(?:\.(\d+))?[.)]*',label)
-                if match: qid=PREFIX+match[1]+('.'+match[2] if match[2] and match[2]!='0' else '')
-            text=(d['corrected_answer'] if d.get('corrected_answer') is not None else d.get('original_answer')) if is_review else d.get('answer_text')
-            r=base(f'untitled:{sheet}:{n}','untitled',f'{book.name}!{sheet}:{n}',d,rid,qid,text)
-            score,score_field=reviewed_score(d) if is_review else (d.get('expected_score'),'expected_score')
-            r.update(provenance=evidence,source_response_id=rid,source_ids=[rid] if rid else [],attempt=d.get('attempt_id'),
-                     source_file=evidence.get('source_pdf') if evidence else None,answer_origin='original_student',
-                     score_origin='original_ta' if score is not None else 'missing',ocr_review_origin='human',score=score,
-                     score_evidence=[r['locator']+'#'+score_field,OWNER_POLICY],
-                     representation_priority=0 if sheet=='usable-319' else 2 if is_review else 1,
-                     benchmark_evidence=[OWNER_POLICY,'Original student answer + available TA score + human-reviewed OCR; row integrity gates apply.'])
-            if qid in scope_definitions: r['rubric_origin']='teacher_supplied'
-            if review:
-                r['score_evidence'] += [f'{book.name}!krugrade-human-review success31:{review[0]}#'+reviewed_score(evidence)[1], 'review.original_score is retained; approved unchanged originals are usable when w is absent']
-            try:
-                if rid in FLAGS: raise ValueError(FLAGS[rid])
-                if rid in seen:
-                    r.update(category='quarantined',reason='alternate_sheet_representation',canonical_ids=[seen[rid]])
-                else:
-                    if evidence and (evidence['review_status'] not in ('approved','corrected') or evidence.get('stale') is not False): raise ValueError('deferred_excluded_or_stale_review')
-                    if is_review:
-                        if qid not in scope_definitions: raise ValueError('review_only_missing_teacher_scope')
-                        r['definition']=scope_definitions[qid]
-                    else: r['definition']=definition_for(d,definitions)
-                    r['rubric_origin']='teacher_supplied'
-                    if evidence:
-                        if _decimal(score)!=_decimal(reviewed_score(evidence)[0]): raise ValueError('review_score_mismatch')
-                        original=evidence['corrected_answer'] if evidence.get('corrected_answer') is not None else evidence.get('original_answer')
-                        if normalize(original)!=normalize(text): raise ValueError('review_answer_mismatch')
-                        if evidence.get('verified_max_score') is not None and _decimal(evidence['verified_max_score'])!=r['definition'][1].total_score: raise ValueError('review_maximum_mismatch')
-                    validate(r)
-            except (ValueError,KeyError,TypeError) as e: r['reason']=str(e)
-            if rid: seen.setdefault(rid,r['id'])
-            rows.append(r)
+            r['definition']=definition_for(d,definitions)
+            r['rubric_origin']='teacher_supplied'
+            r['rubric_scope']=r['definition'][1].id
+            if reason := flagged_reason(rid): raise ValueError(reason)
+            validate(r)
+        except (ValueError,KeyError,TypeError) as e: r['reason']=str(e)
+        rows.append(r)
     for r in rows:
         if not r.get('text') and r.get('text') is not False: r.update(category='quarantined',reason='missing_answer_text; '+r['reason'])
     edges,candidates=link(rows)
     remove_representations(rows)
     split_policy=split_rows(rows)
     verify(rows)
+    for r in rows:
+        if r['source_dataset']=='untitled' and (r['worksheet'] != WORKSHEET or
+                r['locator'] != f"{book.name}!{WORKSHEET}:{r['physical_row']}"):
+            raise ValueError("Unauthorized worksheet in ledger")
     out.mkdir(parents=True)
     for split in ('development','validation','test'):
-        (out/(split+'.jsonl')).write_text(''.join(to_record(r,split).model_dump_json()+'\n' for r in rows if r['partition']==split),encoding='utf-8')
+        (out/(split+'.jsonl')).write_text(''.join(to_record(r,split).model_dump_json()+'\n' for r in rows if r['partition']==split),encoding='utf-8',newline='\r\n')
     (out/'master.jsonl').write_text(''.join(json.dumps({k:v for k,v in r.items() if k!='definition'},ensure_ascii=False,default=str)+'\n' for r in rows),encoding='utf-8')
-    for name,data in [('source-documentation.json',documents),('relationships.json',edges),('exact-text-candidates.json',candidates),('owner-provenance-policy.json',dict(id=OWNER_POLICY,statement=OWNER_STATEMENT))]:
+    for split in ('unscored','quarantined'):
+        with (out/(split+'.jsonl')).open('w',encoding='utf8',newline='\r\n') as stream:
+            for r in rows:
+                if r['partition']==split:
+                    stream.write(json.dumps({k:v for k,v in r.items() if k!='definition'}, ensure_ascii=False, default=str)+'\n')
+    for name,data in [('source-documentation.json',documents),('relationships.json',edges),('exact-text-candidates.json',candidates),('owner-provenance-policy.json',policy)]:
         (out/name).write_text(canonical(data),encoding='utf-8')
-    summary=dict(experiment_version='full-dataset-corrected-provenance-v1',owner_policy=OWNER_POLICY,input_sha256=hashes,total=len(rows),
-                 source_rows=dict(Counter(r['source_dataset'] for r in rows)),workbook_sheets={s:len(rs) for s,rs in sheets.items()},
-                 assignments=dict(Counter(r['partition'] for r in rows)),by_source_partition=dict(Counter(r['source_dataset']+'/'+r['partition'] for r in rows)),
+    summary=dict(experiment_version=OWNER_POLICY,owner_policy=OWNER_POLICY,input_sha256=hashes,total=len(rows),
+                 source_rows=dict(Counter(r['source_dataset'] for r in rows)),workbook_sheets={WORKSHEET:len(sheet_rows)},
+                 assignments={s:sum(r['partition']==s for r in rows) for s in PARTITIONS},by_source_partition=dict(Counter(r['source_dataset']+'/'+r['partition'] for r in rows)),
                  provenance_counts={k:dict(Counter(r[k] for r in rows)) for k in ('answer_origin','score_origin','ocr_review_origin','rubric_origin')},
                  split_provenance={s:{k:dict(Counter(r[k] for r in rows if r['partition']==s)) for k in ('source_dataset','answer_origin','score_origin','ocr_review_origin')} for s in ('development','validation','test')},
                  by_question_partition=dict(Counter(r['question_id']+'/'+r['partition'] for r in rows)),
                  reasons=dict(Counter(r['reason'] for r in rows)),score_missing=sum(r['score_origin']=='missing' for r in rows),
                  supervised=sum(r['category']=='supervised' for r in rows),benchmark_eligible=sum(r['category']=='supervised' and r['benchmark_eligible'] for r in rows),
                  cross_source_edges=[e for e in edges if e['left'].startswith('zip:')!=e['right'].startswith('zip:')],split_policy=split_policy,
-                 partition_sha256={s:digest((out/(s+'.jsonl')).read_bytes()) for s in ('development','validation','test')},
+                 partition_sha256={s:digest((out/(s+'.jsonl')).read_bytes()) for s in PARTITIONS},
                  reconciliation='Every physical row is assigned exactly once; aliases and overlapping criterion representations remain in quarantine.',
                  limitations=['Owner evidence establishes authorship/review process, not independent reinspection of source scans.',
                               'ZIP original TA labels retain AI OCR and source benchmark_eligible=false.',
                               'Common short answers are not duplicate identities; unknown semantic cross-source relations remain possible.'])
-    if len(rows)!=manifest['total_rows']+sum(len(rs) for rs in sheets.values()): raise ValueError('Source-row reconciliation mismatch')
+    if len(rows)!=manifest['total_rows']+len(sheet_rows): raise ValueError('Source-row reconciliation mismatch')
     for p,h in hashes.items():
         if digest(Path(p).read_bytes())!=h: raise ValueError('Source changed')
+    manifest = dict(policy=OWNER_POLICY, policy_sha256=digest(canonical(policy).encode()), workbook=book.name, worksheet=WORKSHEET,
+                    input_sha256={Path(p).name:h for p,h in hashes.items()},
+                    partitions=summary['partition_sha256'], records={})
+    for split in PARTITIONS:
+        for line in (out/(split+'.jsonl')).read_text(encoding='utf8').splitlines():
+            row=json.loads(line)
+            manifest['records'][row['id']]=dict(partition=split, sha256=digest(canonical(row).encode()))
+    if len(manifest['records']) != len(rows):
+        raise ValueError("Partition inventory differs from source ledger")
+    summary['cohort_fingerprint']=digest(canonical(manifest).encode())
+    manifest['cohort_fingerprint']=summary['cohort_fingerprint']
+    (out/'manifest.json').write_text(canonical(manifest),encoding='utf8')
+    summary['historical_results']="Previous 72-record Validation baseline and its metrics are historical and invalid for this population."
     (out/'audit.json').write_text(canonical(summary),encoding='utf-8')
     return summary
 

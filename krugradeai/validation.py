@@ -37,7 +37,7 @@ def prepare_validation(development: tuple[DevelopmentRecord, ...],
     records = tuple(ValidationRecord.model_validate(r) for r in validation)
     for r in records:
         p = r.provenance
-        if p and p.source_dataset is not None and not (p.source_dataset == 'untitled' and p.score_origin == 'original_ta' and p.ocr_review_origin == 'human' and p.answer_origin == 'original_student' and p.rubric_origin == 'teacher_supplied' and p.benchmark_eligible is True):
+        if not config.allow_provisional_labels and p and p.source_dataset is not None and not (p.source_dataset == 'untitled' and p.score_origin == 'original_ta' and p.ocr_review_origin == 'human' and p.answer_origin == 'original_student' and p.rubric_origin == 'teacher_supplied' and p.benchmark_eligible is True):
             raise ValueError('Explicit Validation provenance requires original TA labels and human-reviewed Untitled OCR')
     if not records:
         raise ValueError("Validation collection cannot be empty")

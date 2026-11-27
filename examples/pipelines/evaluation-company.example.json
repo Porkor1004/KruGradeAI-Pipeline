@@ -1,0 +1,18 @@
+{
+  "dataset": "../../private-data/your-validation.jsonl",
+  "split": "validation",
+  "max_calls": 20,
+  "auto_retry": false,
+  "output_directory": "../../artifacts/private-comparison",
+  "prompts": [
+    {
+      "name": "canonical",
+      "file": "../../local-config/your-canonical-prompt.txt"
+    },
+    {
+      "name": "company",
+      "file": "../../local-config/your-authorized-company-prompt.txt",
+      "adapter": "company_question_v1"
+    }
+  ]
+}

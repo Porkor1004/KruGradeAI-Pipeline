@@ -9,7 +9,8 @@ from unittest.mock import patch
 from pydantic import BaseModel
 from krugradeai.codex_provider import (
     CodexCLIProvider, CodexCLIError, CodexNotFoundError, CodexTimeoutError,
-    CodexProcessError, CodexOutputError, generate_output_schema, resolve_codex_command,
+    CodexProcessError, CodexOutputError, CodexSchemaError, CodexAuthenticationError, CodexEnvironmentError,
+    _process_error, generate_output_schema, resolve_codex_command,
 )
 from krugradeai.models import AdaptationRules
 
@@ -56,6 +57,16 @@ class CodexProviderTests(unittest.TestCase):
             self.assertNotIn(banned, args)
         self.assertEqual(Path(options["cwd"]), Path(args[args.index("--cd") + 1]))
         self.assertFalse(Path(options["cwd"]).exists())
+
+    def test_nonzero_cli_errors_are_classified_without_retaining_diagnostics(self):
+        schema = _process_error(1, "invalid_json_schema: PRIVATE prompt text")
+        auth = _process_error(1, "401 authentication failed PRIVATE answer")
+        environment = _process_error(1, "Access is denied while creating temp path")
+        self.assertIsInstance(schema, CodexSchemaError)
+        self.assertIsInstance(auth, CodexAuthenticationError)
+        self.assertIsInstance(environment, CodexEnvironmentError)
+        self.assertNotIn("PRIVATE", str(schema))
+        self.assertNotIn("PRIVATE", str(auth))
 
     def test_schema_file_generated_and_removed(self):
         def run(args, **kwargs):

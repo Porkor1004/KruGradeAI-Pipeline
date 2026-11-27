@@ -155,7 +155,8 @@ def enrich_development(data_directory="artifacts/real-mixed-v1", raw_directory="
             name, _, column, number = match.groups()
             if name not in workbooks:
                 workbooks[name] = openpyxl.load_workbook(source_file(name), read_only=True, data_only=True)
-            sheet = workbooks[name][sheet_name]
+            from krugradeai.real_data import authorized_sheet
+            sheet = authorized_sheet(workbooks[name])
             header = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True))
             if field not in header or get_column_letter(header.index(field) + 1) != column:
                 raise ValueError("Worksheet score-column mismatch")
@@ -169,20 +170,17 @@ def enrich_development(data_directory="artifacts/real-mixed-v1", raw_directory="
                 scores, seen_source = [], set()
                 for entry in evidence["evidence"]:
                     name, number, row = read_cell_row(entry["score_cell"], "usable-319", "expected_score")
-                    rn, review_number, review = read_cell_row(entry["review_score_cell"], "krugrade-human-review success31", "w")
-                    if rn != name or f"{name}!usable-319:{number}" not in item["locators"] or f"{name}!krugrade-human-review success31:{review_number}" not in item["review_locators"]:
-                        raise ValueError("Human evidence does not belong to Development lineage")
+                    if entry.get("review_score_cell") or f"{name}!usable-319:{number}" not in item["locators"]:
+                        raise ValueError("Unauthorized worksheet evidence locator")
                     response_id, cid = entry["source_response_id"], entry["criterion_id"]
-                    if response_id in seen_source or row["response_id"] != response_id or review["response_id"] != response_id or response_id not in item["response_ids"]:
+                    if response_id in seen_source or row["response_id"] != response_id or response_id not in item["response_ids"]:
                         raise ValueError("Human source identity mismatch or duplicate")
                     seen_source.add(response_id)
-                    if review["review_status"] not in ("approved", "corrected") or review["stale"] is not False:
-                        raise ValueError("Human source score is unreviewed/stale")
-                    if review["source_pdf"] not in item["source_files"] or row["attempt_id"] not in item["source_attempt_ids"]:
+                    if row.get("score_origin") != "original_ta" or row.get("review_status") not in ("approved", "corrected") or row.get("stale") is not False:
+                        raise ValueError("Missing authorized row-level TA evidence")
+                    if row["attempt_id"] not in item["source_attempt_ids"]:
                         raise ValueError("Human source attempt mismatch")
                     value = _decimal(row["expected_score"])
-                    if value != _decimal(review["w"]):
-                        raise ValueError("Human review score mismatch")
                     scope = row["question_id"]
                     if scope != entry["source_question_id"] or scope == record.question.id or not scope.startswith(record.question.id + "."):
                         raise ValueError("No named subquestion source; never allocate a whole-question total")
@@ -192,21 +190,14 @@ def enrich_development(data_directory="artifacts/real-mixed-v1", raw_directory="
                         raise ValueError("Source unit is not exactly one unchanged rubric criterion")
                     if _decimal(row["rubric_max_score"]) != known[cid].max_score:
                         raise ValueError("Source unit maximum mismatch")
-                    if review["verified_max_score"] is not None and _decimal(review["verified_max_score"]) != known[cid].max_score:
-                        raise ValueError("Reviewed maximum mismatch")
-                    # Verify the source's named unit rather than deducing it from a number.
-                    label = str(review.get("corrected_question_label") if review.get("corrected_question_label") is not None else review["question_label"]).strip().rstrip(")")
-                    if label != scope.rsplit("-p", 1)[-1]:
-                        raise ValueError("Review entry does not explicitly identify this graded subquestion")
-                    reviewed_answer = review["corrected_answer"] if review["corrected_answer"] is not None else review["original_answer"]
-                    if _answer(row["answer_text"]) != _answer(reviewed_answer) or _answer(row["answer_text"]) not in record.response.text:
+                    if _answer(row["answer_text"]) not in record.response.text:
                         raise ValueError("Human source answer mismatch")
                     scores.append(TACriterionScore(criterion_id=cid, score=value, provenance=CriterionLabelProvenance(
                         source=item["source"], label_origin="human_derived", operational_role="human_reference",
                         original_criterion_id=cid, source_response_id=response_id, source_question_id=scope,
                         source_locator=entry["score_cell"], source_sha256=checked_files[name],
-                        extraction_evidence=("named single-criterion reviewed subquestion", entry["review_score_cell"],
-                                             "review_status=" + review["review_status"], "expected_score equals reviewed w; reviewer identity not independently authenticated"))))
+                        extraction_evidence=("named single-criterion subquestion", "score_origin=original_ta",
+                                             "review_status=" + row["review_status"]))))
                 labels[rid] = tuple(scores)
         finally:
             for workbook in workbooks.values():

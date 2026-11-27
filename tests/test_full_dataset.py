@@ -24,7 +24,7 @@ class FullDatasetTests(unittest.TestCase):
             raw=root/'raw'
             raw.mkdir()
             fixture(raw)
-            with zipfile.ZipFile(raw/'synthetic.zip') as z:
+            with zipfile.ZipFile(raw/'training-groups-signal320.zip') as z:
                 members={n:z.read(n) for n in z.namelist() if not n.endswith('manifest.json')}
             members['synthetic/README.md']=b'Complete synthetic documentation. No human verification.'
             groups={g:dict(rows=len(members['synthetic/'+g+'/training.jsonl'].splitlines())) for g in ('01_source_reviewed','02_ai_augmented')}
@@ -32,15 +32,14 @@ class FullDatasetTests(unittest.TestCase):
             with zipfile.ZipFile(raw/'training-groups-signal320.zip','w') as z:
                 for n,v in members.items(): z.writestr(n,v)
                 z.writestr('synthetic/manifest.json',json.dumps(manifest))
-            (raw/'synthetic.xlsx').rename(raw/'Untitled synthetic.xlsx')
             before={p.name:p.read_bytes() for p in raw.iterdir()}
             first=prepare(raw,root/'prepared-a')
             second=prepare(raw,root/'prepared-b')
             self.assertEqual(first,second)
-            self.assertEqual(first['raw_zip'],64)
+            self.assertEqual(first['source_rows']['zip'],64)
             self.assertEqual(first['total'],sum(first['assignments'].values()))
-            self.assertGreater(first['raw_untitled'],0)
-            self.assertEqual(first['human_ground_truth'],0)
+            self.assertGreater(first['source_rows']['untitled'],0)
+            self.assertEqual(first['benchmark_eligible'],0)
             self.assertEqual(before,{p.name:p.read_bytes() for p in raw.iterdir()})
             self.assertEqual((root/'prepared-a/master.jsonl').read_bytes(),(root/'prepared-b/master.jsonl').read_bytes())
             with self.assertRaises(FileExistsError): prepare(raw,root/'prepared-a')

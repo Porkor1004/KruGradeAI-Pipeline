@@ -1,0 +1,7 @@
+{
+  "runtime": "schema_mock",
+  "output_root": "../../artifacts/public-training",
+  "max_iterations": 1,
+  "max_calls": 30,
+  "auto_retry": false
+}

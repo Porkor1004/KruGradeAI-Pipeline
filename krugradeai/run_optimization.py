@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from uuid import uuid4
+from krugradeai.cohort import check_cohort, check_validation_visual_evidence, trusted_manifest
 from krugradeai.artifact_paths import output_directory, claim_live_directory
 from krugradeai.prediction_reporting import prediction_report
 from krugradeai.codex_provider import CodexCLIProvider, CodexOutputError
@@ -22,7 +23,7 @@ from krugradeai.synthetic import build_mock_agents
 from krugradeai.validation import _validate_unique_identities, prepare_validation
 from krugradeai.prompts import GRADING_PROMPT
 from krugradeai.prompt_transport import PromptProvider
-from krugradeai.models import GraderInput, StudentResponse
+from krugradeai.models import GraderInput, StudentResponse, CriterionLabelProvenance, TACriterionScore, TAReference
 
 
 from krugradeai.model_routing import ModelRoutes
@@ -33,6 +34,7 @@ class PreflightBudgetError(ValueError):
 
 
 class OptimizationConfig(Contract):
+    cohort_manifest: Text | None = None
     development: Text
     output_directory: Text
     runtime: Literal["synthetic_mock", "schema_mock", "codex_cli"] = "synthetic_mock"
@@ -42,10 +44,14 @@ class OptimizationConfig(Contract):
     models: ModelRoutes = Field(default_factory=ModelRoutes)
     model: Text | None = None  # Legacy Grader-only override
     executable: Text | None = None
+    temp_root: Text | None = None
     timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_iterations: int = Field(default=1, ge=1, le=10, strict=True)
     max_calls: int = Field(default=32, ge=1, strict=True)
-    review_policy: Literal["strict", "ai_assisted_pilot"] = "strict"
+    review_policy: Literal["strict", "ai_assisted_pilot", "exclude_unresolved"] = "strict"
+    derive_single_criterion_from_ta_total: bool = False
+    q4_evidence_raw_dir: Text | None = None
+    scope_evidence_raw_dir: Text | None = None
     cli_request_retries: Literal[0] = 0
     cli_stream_retries: Literal[0] = 0
     retry_malformed_output: bool = False
@@ -89,13 +95,39 @@ def load_config(path):
     data = config.model_dump()
     if config.model:
         data["models"]["grader"] = config.model
-    for field in ("development", "output_directory", "validation", "prompt_file"):
+    for field in ("cohort_manifest", "q4_evidence_raw_dir", "scope_evidence_raw_dir", "development", "output_directory", "validation", "prompt_file", "temp_root"):
         if data[field] is None:
             continue
         data[field] = str((path.parent/data[field]).resolve())
     if config.executable and ("/" in config.executable or "\\" in config.executable):
         data["executable"] = str((path.parent/config.executable).resolve())
     return OptimizationConfig.model_validate(data)
+
+
+def derive_single_criterion(record, workbook_hash):
+    """Development-only sidecar for an owner-attested total with one possible allocation."""
+    p = record.provenance
+    if (record.split != "development" or not p or p.source_dataset != "untitled"
+            or p.score_origin != "original_ta" or p.provenance_evidence != "source_owner_attestation"
+            or p.answer_origin != "original_student" or not p.benchmark_eligible
+            or len(p.score_evidence) != 1 or not record.response.text.strip()):
+        raise ValueError("Experimental derivation requires original TA Development evidence")
+    if len(record.rubric.criteria) != 1 or record.ta_output.criterion_scores:
+        raise ValueError("Derivation requires exactly one criterion and a total-only reference")
+    criterion, total = record.rubric.criteria[0], record.ta_output.total_score
+    if criterion.max_score != record.rubric.total_score or not 0 <= total <= criterion.max_score:
+        raise ValueError("Criterion bounds do not establish a unique allocation")
+    derivation = CriterionLabelProvenance(
+        source="ta_total_derived_single_criterion", label_origin="human_derived",
+        operational_role="human_reference", original_criterion_id=criterion.id,
+        source_response_id=p.source_response_id, source_question_id=record.question.id,
+        source_locator=p.score_evidence[0], source_sha256=workbook_hash,
+        extraction_evidence=(f"Only criterion {criterion.id} accounts for the entire rubric maximum {criterion.max_score}.",
+                             "Its score equals the original TA total. No independent criterion annotation.",
+                             f"Authorized answer: {record.response.text}", f"Teacher criterion: {criterion.description}"))
+    target = TAReference(total_score=total, criterion_scores=(
+        TACriterionScore(criterion_id=criterion.id, score=total, provenance=derivation),))
+    return DevelopmentRecord.model_validate(dict(record.model_dump(), ta_output=target))
 
 
 def prepare_run(config):
@@ -106,6 +138,12 @@ def prepare_run(config):
         raise ValueError("Use nonempty, uniquely identified Development records")
     if len({(r.question.id,r.response.id) for r in records}) != len(records):
         raise ValueError("Duplicate response identities")
+    check_cohort(records, config.development, config.cohort_manifest, {"development"})
+    if config.derive_single_criterion_from_ta_total:
+        if config.review_policy != "ai_assisted_pilot" or not config.cohort_manifest:
+            raise ValueError("Criterion derivation requires explicit assisted policy and a trusted cohort manifest")
+        manifest = trusted_manifest(config.cohort_manifest)
+        records = tuple(derive_single_criterion(r, manifest["input_sha256"][manifest["workbook"]]) for r in records)
     _validate_unique_identities(records)
     definitions = {}
     for record in records:
@@ -136,12 +174,16 @@ def run(config_path, *, live=False, dry_run=False):
         raise ValueError("Codex execution requires explicit --live")
     if config.review_policy == "ai_assisted_pilot" and config.runtime != "codex_cli":
         raise ValueError("AI-assisted pilot requires the Codex CLI runtime")
+    if config.review_policy == "exclude_unresolved" and config.max_iterations != 1:
+        raise ValueError("Excluding unresolved records is supported only for a single optimization iteration")
     records, required, content = prepare_run(config)
     validation_records, validation_content = None, None
     if config.validation:
         validation_content = Path(config.validation).read_bytes()
         validation_records = tuple(ValidationRecord.model_validate_json(line)
             for line in validation_content.decode("utf-8").splitlines() if line.strip())
+        check_cohort(validation_records, config.validation, config.cohort_manifest, {"validation"})
+        check_validation_visual_evidence(validation_records)
         prepare_validation(records, validation_records, config.validation_config)
         if config.runtime == "codex_cli":
             from krugradeai.synthetic import make_synthetic_dataset
@@ -150,8 +192,13 @@ def run(config_path, *, live=False, dry_run=False):
                 if row.model_dump_json() in fixtures:
                     continue
                 provenance = row.provenance
-                if not provenance or not (provenance.source_dataset == "untitled" and
-                        provenance.score_origin == "original_ta" and provenance.benchmark_eligible is True):
+                provisional_multisubject = (config.review_policy == "exclude_unresolved" and provenance is not None
+                    and provenance.partition == "validation"
+                    and ((provenance.label_origin == "ai_derived" and provenance.score_origin == "ai_generated")
+                         or (provenance.label_origin == "human_derived" and provenance.score_origin == "original_ta")))
+                certified_original_ta = (provenance is not None and provenance.source_dataset == "untitled"
+                    and provenance.score_origin == "original_ta" and provenance.benchmark_eligible is True)
+                if not (provisional_multisubject or certified_original_ta):
                     raise ValueError("Real Validation requires explicit benchmark-eligible original TA provenance")
         required += (config.max_iterations + 1) * len(validation_records)
         if config.max_calls < required:
@@ -168,7 +215,11 @@ def run(config_path, *, live=False, dry_run=False):
         plan["potential_review_calls"] = 2*config.max_iterations*len(records) + (config.max_iterations+1)*len(validation_records or ())
     # Ordinary calls can retry malformed output once if explicitly enabled.
     # Adjudication and diagnostic passes have no retries.
-    projected = required * (2 if config.retry_malformed_output else 1) + plan.get("potential_review_calls", 0)
+    if config.q4_evidence_raw_dir or config.scope_evidence_raw_dir:
+        from krugradeai.pilot_evidence import source_references
+        records = source_references(config, records, validation_records)
+        plan["evidence_generation_calls"] = sum(not r.ta_output.criterion_scores for r in records)
+    projected = plan.get("evidence_generation_calls", 0) + required * (2 if config.retry_malformed_output else 1) + plan.get("potential_review_calls", 0)
     plan.update(projected_maximum_calls=projected, reserved_maximum_calls=projected,
                 cli_request_retries=0, cli_stream_retries=0)
     if projected > config.max_calls:
@@ -201,6 +252,9 @@ def run(config_path, *, live=False, dry_run=False):
     try:
         record_status("running")
         (destination/"configuration.json").write_text(config.model_dump_json(indent=2),encoding="utf-8")
+        if config.derive_single_criterion_from_ta_total:
+            evidence = {r.id: r.ta_output.model_dump(mode="json") for r in records}
+            (destination / "development-reference-evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf8")
         stage = "providers"
         validation_grader = None
         if config.runtime == "synthetic_mock":
@@ -214,7 +268,8 @@ def run(config_path, *, live=False, dry_run=False):
             def provider(role, output_model=None):
                 return CodexCLIProvider(model=getattr(config.models, role), role=role,
                     invocation_log=destination/"provider-invocations.jsonl", executable=config.executable,
-                    timeout_seconds=config.timeout_seconds, output_model=output_model, disable_cli_retries=True)
+                    timeout_seconds=config.timeout_seconds, output_model=output_model, disable_cli_retries=True,
+                    temp_root=config.temp_root)
             agents = (LLMGrader(provider("grader")), LLMReflector(provider("reflector", ReflectorOutput)),
                       LLMRefiner(provider("refiner", AdaptationRules)))
             if validation_records:
@@ -238,6 +293,9 @@ def run(config_path, *, live=False, dry_run=False):
                       agents[2])
             if validation_grader is not None:
                 validation_grader = AssistedGrader(validation_grader, assessor, audit_path, "validation")
+        if config.q4_evidence_raw_dir or config.scope_evidence_raw_dir:
+            from krugradeai.pilot_evidence import Proposal, generate_missing
+            records = generate_missing(records, reviewer("criterion_evidence", Proposal), destination)
         validation_history = {}
         def observe(tracker, evaluation):
             scope = tracker.records[0].rubric.id
@@ -250,7 +308,22 @@ def run(config_path, *, live=False, dry_run=False):
             with (destination/"validation-history.jsonl").open("a",encoding="utf-8") as stream:
                 stream.write(json.dumps(entry)+"\n")
         protected = tuple(r.model_dump_json() for r in records)
-        loop = OptimizationLoop(fail_fast=live, validation_observer=observe, validation_grader=validation_grader, grader=agents[0],reflector=agents[1],refiner=agents[2],
+        def checkpoint(scope, history):
+            entry = dict(experiment_id=plan["experiment_id"], rubric_id=scope,
+                         iteration=history.iteration, rules_version=history.rules_version,
+                         candidate_version=history.candidate_version, stop_reason=history.stop_reason,
+                         records=[dict(record_id=row.record_id, graded=row.grading is not None,
+                             discrepancy=row.discrepancy, reviewed=row.human_review_required,
+                             reflected=row.reflection is not None) for row in history.records],
+                         failure_count=len(history.failures), review_count=len(history.human_reviews))
+            with (destination/"optimization-checkpoints.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(entry)+"\n")
+        policy = ("continue_with_evidence" if config.review_policy == "exclude_unresolved"
+                  else "supported_evidence_only" if config.scope_evidence_raw_dir
+                  else "exclude_reviewed_records" if config.q4_evidence_raw_dir else "stop_path")
+        loop = OptimizationLoop(fail_fast=False,
+                                review_policy=policy, checkpoint_observer=checkpoint,
+                                validation_observer=observe, validation_grader=validation_grader, grader=agents[0],reflector=agents[1],refiner=agents[2],
                                 max_iterations=config.max_iterations, validation_config=config.validation_config)
         stage = "optimization"
         result = loop.run(records,config.initial_rules, validation_records=validation_records)

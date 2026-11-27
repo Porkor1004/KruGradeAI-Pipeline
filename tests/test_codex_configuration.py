@@ -1,6 +1,7 @@
 """Step 5 configuration, failure classification and opt-in smoke coverage."""
 import io
 import json
+import os
 import subprocess
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
@@ -80,7 +81,10 @@ class CodexConfigurationTests(unittest.TestCase):
         self.assertNotIn(prompt, self.seen[0][0])
 
     def test_api_keys_not_forwarded_to_child(self):
-        with patch.dict("os.environ", {"OPENAI_API_KEY": "SECRET_OPENAI", "CODEX_API_KEY": "SECRET_CODEX", "CODEX_HOME": str(self.root)}), patch("krugradeai.codex_provider.subprocess.run", side_effect=self.runner()):
+        # Replace the Python mapping only: patch.dict clears/restores the native
+        # Windows environment, deleting existing empty Git config values.
+        environment = dict(os.environ, OPENAI_API_KEY="SECRET_OPENAI", CODEX_API_KEY="SECRET_CODEX", CODEX_HOME=str(self.root))
+        with patch("krugradeai.codex_provider.os.environ", environment), patch("krugradeai.codex_provider.subprocess.run", side_effect=self.runner()):
             self.provider().generate("task")
         environment = self.seen[0][1]["env"]
         self.assertNotIn("OPENAI_API_KEY", environment)

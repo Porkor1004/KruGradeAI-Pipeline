@@ -67,6 +67,18 @@ class ReflectorTests(unittest.TestCase):
         self.assertEqual(payload["record"]["grader_input"]["question"]["reference_solution"], "Divide by two.")
         self.assertEqual(payload["record"]["grader_output"]["overall_feedback"], "The reasoning supports the result.")
 
+    def test_total_only_can_support_rubric_finding_without_inventing_criterion_score(self):
+        item = finding(criterion_id=None, status="supported", category="grader_error",
+            claim="The written answer shows the required algebraic step, while the Grader rationale says that step is absent.",
+            evidence=[{"source": "student_answer", "quote": "2x = 4"},
+                      {"source": "rubric", "criterion_id": "c", "quote": "Reasoning"}],
+            adaptation_suggestion="When the rubric awards reasoning credit, verify the displayed algebraic step before withholding that credit.")
+        raw = reflection_json(findings=[item], human_review_required=False, review_reasons=[])
+        output = run_reflection(raw, reflection_input())
+        self.assertEqual(output.criterion_differences, ())
+        self.assertIsNone(output.findings[0].criterion_id)
+        self.assertFalse(output.human_review_required)
+
     def test_criterion_labels_and_legacy_grader_output(self):
         item = reflection_input()
         legacy = json.loads(result("1"))

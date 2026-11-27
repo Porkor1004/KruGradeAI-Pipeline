@@ -1,0 +1,1 @@
+Synthetic example: grade only against the supplied teacher rubric. Return criterion_scores (criterion_id, score, rationale), total_score, and overall_feedback as JSON.

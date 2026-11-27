@@ -50,17 +50,19 @@ class OptimizationLoop:
     def __init__(self, *, grader: Grader, reflector: Reflector, refiner: Refiner,
                  max_iterations: int = 3, validation_config: ValidationConfig | None = None,
                  validation_grader: Grader | None = None,
-                 fail_fast=False, validation_observer=None, review_policy: str = "stop_path") -> None:
+                 fail_fast=False, validation_observer=None, review_policy: str = "stop_path",
+                 checkpoint_observer=None) -> None:
         if type(max_iterations) is not int or max_iterations < 0:
             raise ValueError("max_iterations must be a nonnegative integer")
         self.grader, self.reflector, self.refiner = grader, reflector, refiner
         self.fail_fast, self.validation_observer = fail_fast, validation_observer
+        self.checkpoint_observer = checkpoint_observer
         self.validation_grader = validation_grader or grader
         self.max_iterations = max_iterations
-        if review_policy not in ("stop_path", "exclude_reviewed_records"):
+        if review_policy not in ("stop_path", "exclude_reviewed_records", "supported_evidence_only", "continue_with_evidence"):
             raise ValueError("Unknown review policy")
-        if review_policy == "exclude_reviewed_records" and max_iterations != 1:
-            raise ValueError("Record exclusion is supported only for a single iteration")
+        if review_policy in ("exclude_reviewed_records", "continue_with_evidence") and max_iterations != 1:
+            raise ValueError("Unresolved-record exclusion is supported only for a single iteration")
         self.review_policy = review_policy
         self.validation_config = ValidationConfig.model_validate(validation_config if validation_config is not None else ValidationConfig())
 
@@ -148,14 +150,21 @@ class OptimizationLoop:
                 outcomes.append(RecordHistory(record_id=example.id, grading=grading, ai_adjudicated=assisted, discrepancy=discrepancy,
                                               reflection=reflection, human_review_required=record_review))
             proposed, candidate_version, terminal = None, None, None
-            if failures:
+            if failures and not (self.review_policy == "continue_with_evidence" and reflections):
                 terminal = "agent_failure"
-            elif reviews and (self.review_policy == "stop_path" or not any(
+            elif reviews and self.review_policy == "stop_path":
+                terminal = "human_review"
+            elif reviews and self.review_policy == "exclude_reviewed_records" and not any(
                     f.category == "grader_error" and f.status == "supported"
-                    for r in reflections for f in r.findings)):
+                    for r in reflections for f in r.findings):
+                terminal = "human_review"
+            elif reviews and self.review_policy == "supported_evidence_only" and not any(
+                    f.category == "grader_error" and f.status == "supported"
+                    for r in reflections for f in r.findings):
                 terminal = "human_review"
             elif not reflections:
-                terminal = "no_discrepancies"
+                terminal = ("insufficient_evidence" if reviews and self.review_policy == "continue_with_evidence"
+                            else "human_review" if reviews else "no_discrepancies")
             else:
                 refinement = RefinerInput(current_rules=active.rules, reflection=reflections[0],
                                           additional_reflections=tuple(reflections[1:]), rubric=examples[0].rubric)
@@ -189,6 +198,8 @@ class OptimizationLoop:
                                             records=tuple(outcomes), proposed_candidate=proposed,
                                             candidate_version=candidate_version, failures=tuple(failures),
                                             human_reviews=tuple(reviews), stop_reason=terminal))
+            if self.checkpoint_observer is not None:
+                self.checkpoint_observer(examples[0].rubric.id, history[-1])
             if terminal is not None:
                 stop_reason = terminal
                 break

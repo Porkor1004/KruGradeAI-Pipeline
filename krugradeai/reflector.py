@@ -60,12 +60,16 @@ class _ValidatedReflection(Contract):
                 if difference is None or difference != 0:
                     raise ValueError("No-discrepancy claims require score agreement at the cited scope")
             if finding.category == "grader_error" and finding.status == "supported":
-                if key not in ta:
-                    raise ValueError("Supported criterion error requires the corresponding TA criterion label")
                 if not any(e.source == "student_answer" for e in finding.evidence):
                     raise ValueError("Supported grading errors require student-answer evidence")
-                if not any(e.source == "rubric" and e.criterion_id == key for e in finding.evidence):
-                    raise ValueError("Supported grading errors require evidence from the cited rubric criterion")
+                if key is None:
+                    if not any(e.source == "rubric" and e.criterion_id is not None for e in finding.evidence):
+                        raise ValueError("Criterion-neutral grading findings require a specific rubric citation")
+                else:
+                    if key not in ta:
+                        raise ValueError("Supported criterion error requires the corresponding TA criterion label")
+                    if not any(e.source == "rubric" and e.criterion_id == key for e in finding.evidence):
+                        raise ValueError("Supported grading errors require evidence from the cited rubric criterion")
             if finding.category == "ta_rubric_inconsistency" and finding.status == "supported":
                 if key not in ta or not any(e.source == "ta_label" and e.criterion_id == key for e in finding.evidence):
                     raise ValueError("Supported source inconsistency requires the cited criterion label evidence")

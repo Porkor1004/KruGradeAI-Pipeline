@@ -103,7 +103,7 @@ class CorrectedProvenanceTests(unittest.TestCase):
         from test_real_data import fixture
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);raw=root/'raw';raw.mkdir();fixture(raw)
-            with zipfile.ZipFile(raw/'synthetic.zip') as z:
+            with zipfile.ZipFile(raw/'training-groups-signal320.zip') as z:
                 members={n:z.read(n) for n in z.namelist() if n!='synthetic/manifest.json'}
             groups={}
             for group in ('01_source_reviewed','02_ai_augmented'):
@@ -118,13 +118,12 @@ class CorrectedProvenanceTests(unittest.TestCase):
             with zipfile.ZipFile(raw/'training-groups-signal320.zip','w') as z:
                 for n,v in members.items():z.writestr(n,v)
                 z.writestr('synthetic/manifest.json',json.dumps(manifest))
-            (raw/'synthetic.xlsx').rename(raw/'Untitled synthetic.xlsx')
             before={p.name:p.read_bytes() for p in raw.iterdir()}
             summary=prepare(raw,root/'prepared')
             self.assertEqual(summary['total'],sum(summary['assignments'].values()))
             self.assertEqual(summary['source_rows']['zip'],64)
-            self.assertGreater(summary['assignments'].get('validation',0),0)
-            self.assertGreater(summary['benchmark_eligible'],0)
+            self.assertEqual(summary['assignments']['validation'],0)
+            self.assertEqual(summary['benchmark_eligible'],0)
             self.assertEqual(before,{p.name:p.read_bytes() for p in raw.iterdir()})
             rs=[json.loads(s) for s in (root/'prepared/master.jsonl').read_text().splitlines()]
             self.assertTrue(all(r['ocr_review_origin']=='human' and r['score_origin']=='original_ta' for r in rs if r['partition']=='validation'))

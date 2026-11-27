@@ -1,0 +1,15 @@
+{
+  "synthetic": {
+    "synthetic-2": {
+      "criterion_scores": [
+        {
+          "criterion_id": "reason",
+          "score": "0",
+          "rationale": "Scripted synthetic output; no grading claim."
+        }
+      ],
+      "total_score": "0",
+      "overall_feedback": "Offline fixture."
+    }
+  }
+}

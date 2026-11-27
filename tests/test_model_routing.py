@@ -71,7 +71,7 @@ class RoutingTests(unittest.TestCase):
                         with self.assertRaises(ModelRoutingError):
                             provider.generate('private input')
             entries = [json.loads(line) for line in log.read_text().splitlines()]
-            self.assertEqual(entries[1]['verification_status'],'requested_only')
+            self.assertEqual(entries[1]['verification_status'],'UNVERIFIED')
             self.assertIsNone(entries[1]['effective_model'])
             self.assertEqual(entries[1]['exit_status'],0)
             self.assertEqual(entries[1]['completion_status'],'completed')

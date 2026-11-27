@@ -21,19 +21,22 @@ from krugradeai.optimization_models import DevelopmentRecord, RecordProvenance, 
 SEED = "krugradeai-mixed-signal-v1"
 PREFIX = "com-eng-math-ii-2026-1-p"
 MARKERS = ("unclear", "illegible", "ไม่พบคำตอบ", "อ่านไม่ชัด", "ไม่ชัด")
-FLAGS = {
-    "36dbbbd4-dd47-5309-aca2-0136b959d281": "unresolved_score_rubric_conflict",
-    "706aa417-6b4c-5613-b19e-e858e99a0f50": "unresolved_score_rubric_conflict",
-    "e610c8da-3ce0-54f2-9bee-db81590006fe": "ambiguous_answer",
-}
+# SHA-256 fingerprints preserve exclusions without publishing raw response IDs.
+FLAGS = {'34dc4500c083732672f41f7d400f278c5ad1a94c9e098cc247c807d3fe3c8e15': 'unresolved_score_rubric_conflict', '955f8ae9c51e31c07e5e6e834ba74aa6d9ea31dc6af1ea132045a53c1a273043': 'unresolved_score_rubric_conflict', '2b8930daf97337e622bdcaf23abe46d991a127e01cf8807b03f196c221efc472': 'ambiguous_answer'}
+WORKBOOK_SHA256 = "5a5c8688816ac9afa6d00edcf58200f61c8641202111f6a2b44d402f5b714f2d"
 AUDITED_HASHES = {
     "zip": "af2a5efbc152294fe96dc7dfcece346b6800d39f27745d641f2c940ad05c8288",
-    "human": "5a5c8688816ac9afa6d00edcf58200f61c8641202111f6a2b44d402f5b714f2d",
+    "human": WORKBOOK_SHA256,
 }
 
 
 def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+def flagged_reason(response_id):
+    """Match the exact response identifier without storing it in public source."""
+    return FLAGS.get(digest(str(response_id).encode("utf-8")))
 
 
 def canonical(value) -> str:
@@ -65,11 +68,35 @@ def _marked(value):
     return any(marker in value.casefold() for marker in MARKERS)
 
 
-def _sheet(workbook, name):
-    rows = iter(workbook[name].values)
-    header = next(rows)
-    return [(number, dict(zip(header, row))) for number, row in enumerate(rows, 2)
-            if any(value is not None for value in row)]
+WORKSHEET = "usable-319"
+WORKBOOK = "Untitled spreadsheet (1).xlsx"
+EXPECTED_WORKSHEET_ROWS = 183
+
+
+def authorized_sheet(workbook):
+    if WORKSHEET not in workbook.sheetnames:
+        raise ValueError(f"Missing authorized worksheet {WORKSHEET!r}")
+    if workbook.sheetnames[-1] != WORKSHEET:
+        raise ValueError(f"Authorized worksheet {WORKSHEET!r} must be last")
+    return workbook[WORKSHEET]
+
+
+def authorized_rows(path):
+    import openpyxl
+    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        values = iter(authorized_sheet(workbook).values)
+        header = next(values, ())
+        rows = [(n, dict(zip(header, row))) for n, row in enumerate(values, 2)
+                if any(v is not None and str(v).strip() for v in row)]
+        ids = [r.get("response_id") for _, r in rows]
+        if not all(ids) or len(set(ids)) != len(rows):
+            raise ValueError("Authorized worksheet requires distinct nonblank response IDs")
+        if path.name == WORKBOOK and len(rows) != EXPECTED_WORKSHEET_ROWS:
+            raise ValueError(f"Expected {EXPECTED_WORKSHEET_ROWS} authorized worksheet rows, found {len(rows)}")
+        return rows
+    finally:
+        workbook.close()
 
 
 def _human_criteria(row):
@@ -94,33 +121,19 @@ def load_sources(raw_directory: str | Path):
     Returned candidates are not split records. Quarantine retains source locators,
     without copying raw student answers into reports.
     """
-    import openpyxl  # Optional data-preparation dependency; never opens in write mode.
 
     raw = Path(raw_directory).resolve()
-    files = sorted(p for p in raw.iterdir() if p.is_file())
-    hashes = {p.name: digest(p.read_bytes()) for p in files}
-    archives = []
-    for path in files:
-        if path.suffix.lower() == ".zip":
-            with zipfile.ZipFile(path) as archive:
-                roots = [n.removesuffix("manifest.json") for n in archive.namelist()
-                         if n.endswith("/manifest.json") and "reference-manifest.json" not in n]
-                for root in roots:
-                    if root + "01_source_reviewed/training.jsonl" in archive.namelist():
-                        archives.append((path, root))
-    carriers = []
-    for path in files:
-        if path.suffix.lower() == ".xlsx":
-            with_workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
-            try:
-                if {"usable-319", "krugrade-human-review success31"} <= set(with_workbook.sheetnames):
-                    carriers.append(path)
-            finally:
-                with_workbook.close()
-    if len(archives) != 1 or len(carriers) != 1:
-        raise ValueError("Expected one recognized ZIP and one human-review carrier")
-    archive_path, root = archives[0]
-    if hashes[archive_path.name] != AUDITED_HASHES["zip"] or hashes[carriers[0].name] != AUDITED_HASHES["human"]:
+    carrier = raw / WORKBOOK
+    archive_path = raw / "training-groups-signal320.zip"
+    human = authorized_rows(carrier)
+    hashes = {p.name: digest(p.read_bytes()) for p in (archive_path, carrier)}
+    with zipfile.ZipFile(archive_path) as archive:
+        roots = [n.removesuffix("manifest.json") for n in archive.namelist()
+                 if n.endswith("/manifest.json")]
+        if len(roots) != 1:
+            raise ValueError("Expected one ZIP manifest")
+        root = roots[0]
+    if hashes[archive_path.name] != AUDITED_HASHES["zip"] or hashes[carrier.name] != AUDITED_HASHES["human"]:
         raise ValueError("Source snapshot differs from the approved scope audit; re-audit before importing")
     quarantine, candidates, decisions, definitions = [], [], [], {}
 
@@ -184,7 +197,13 @@ def load_sources(raw_directory: str | Path):
             except (ValueError, KeyError, TypeError) as error:
                 reject("zip320", locator, str(error), **metadata)
                 continue
-            consider(dict(id="zip320:" + rid, source="zip320", label_origin="ai_derived",
+            from krugradeai.corrected_dataset import zip_origins
+            answer_origin, score_origin = zip_origins(row, prov)
+            if score_origin not in ("original_ta", "ai_generated"):
+                reject("zip320", locator, "missing_or_unknown_score_origin", **metadata)
+                continue
+            consider(dict(id="zip320:" + rid, source="zip320", answer_origin=answer_origin, score_origin=score_origin,
+                          label_origin="human_derived" if score_origin == "original_ta" else "ai_derived",
                           group_id="zip320:" + row["split_group"], question_id=item["question_id"],
                           text=text, score=str(score), locators=[locator], response_ids=[rid],
                           lineage=sorted(set([rid, row["source_response_id"], *prov["source_response_ids"]])),
@@ -193,33 +212,19 @@ def load_sources(raw_directory: str | Path):
                           reference_origin=row["reference_origin"], reference_verified_by="source_manifest",
                           verification="AI source review or AI generation; not human-verified"))
 
-    carrier = carriers[0]
-    workbook = openpyxl.load_workbook(carrier, read_only=True, data_only=True)
-    try:
-        review_rows = _sheet(workbook, "krugrade-human-review success31")
-        review = {r["response_id"]: (n, r) for n, r in review_rows}
-        if len(review) != len(review_rows):
-            raise ValueError("Duplicate human review identities require adjudication")
-        human = _sheet(workbook, "usable-319")
-    finally:
-        workbook.close()
     by_parent = defaultdict(list)
     for number, row in human:
         rid = row.get("response_id")
         locator = f"{carrier.name}!usable-319:{number}"
         try:
-            if rid in FLAGS:
-                raise ValueError(FLAGS[rid])
-            review_number, verified = review[rid]
-            if verified["review_status"] not in ("approved", "corrected") or verified["stale"] is not False:
+            if reason := flagged_reason(rid):
+                raise ValueError(reason)
+            if row.get("score_origin") != "original_ta":
+                raise ValueError("missing_row_level_TA_score_provenance")
+            if row.get("review_status") not in ("approved", "corrected") or row.get("stale") is not False:
                 raise ValueError("unverified_or_stale_human_label")
             score = _decimal(row["expected_score"])
-            if score != _decimal(verified["w"]):
-                raise ValueError("human_score_review_mismatch")
             text = _answer(row["answer_text"])
-            original = _answer(verified["corrected_answer"] if verified["corrected_answer"] is not None else verified["original_answer"])
-            if "".join(text.split()).casefold() != "".join(original.split()).casefold():
-                raise ValueError("answer_review_mismatch")
             if _marked(text):
                 raise ValueError("ambiguous_answer_marker")
             scope = row["question_id"]
@@ -235,7 +240,7 @@ def load_sources(raw_directory: str | Path):
             maximum = _decimal(row["rubric_max_score"])
             if sum((_decimal(c["score"]) for c in parts), Decimal(0)) != maximum or not 0 <= score <= maximum:
                 raise ValueError("invalid_score_or_maximum")
-            if verified["verified_max_score"] is not None and maximum != _decimal(verified["verified_max_score"]):
+            if row.get("verified_max_score") is not None and maximum != _decimal(row.get("verified_max_score")):
                 raise ValueError("review_maximum_mismatch")
             # Freeze the audited wording, context, references and subset scope:
             # this is an import of the audited carrier, not a generic ID guesser.
@@ -246,13 +251,12 @@ def load_sources(raw_directory: str | Path):
             if str(row["answer"]) not in question.reference_solution:
                 raise ValueError("reference_answer_mismatch")
             if scope.endswith("7.1-7.2"):
-                if verified["question_label"] != "7.1)-7.2)" or maximum != 4:
+                if row.get("question_label") != "7.1)-7.2)" or maximum != 4:
                     raise ValueError("unconfirmed_combined_subset")
             elif str(row["solution"]) not in question.reference_solution:
                 raise ValueError("reference_solution_mismatch")
             by_parent[(row["attempt_id"], parent)].append(dict(row=row, rid=rid, locator=locator,
-                review_locator=f"{carrier.name}!krugrade-human-review success31:{review_number}",
-                text=text, score=score, ids=ids, pdf=verified["source_pdf"]))
+                text=text, score=score, ids=ids, pdf=row.get("source_pdf")))
         except (ValueError, KeyError, TypeError) as error:
             reject("human319", locator, str(error), response_id=rid)
 
@@ -282,20 +286,14 @@ def load_sources(raw_directory: str | Path):
         rid = "human319:" + digest((attempt + "|" + parent + "|" + "|".join(ids)).encode())[:24]
         consider(dict(id=rid, source="human319", label_origin="human_derived", group_id="human319:" + attempt,
                       question_id=parent, text=text, score=str(score), locators=[p["locator"] for p in selected],
-                      review_locators=[p["review_locator"] for p in selected], response_ids=ids, lineage=ids,
-                      source_attempt_ids=[attempt], source_files=[selected[0]["pdf"]],
+                      response_ids=ids, lineage=ids,
+                      source_attempt_ids=[attempt], source_files=[selected[0]["pdf"]] if selected[0]["pdf"] else [],
                       generation_kinds=["reviewed_full_question" if len(selected) == 1 else "disjoint_reviewed_subparts"],
-                      label_sources=["approved_or_corrected_review_log"], reference_origin="teacher_supplied",
+                      label_sources=["authorized_row_explicit_origin"], reference_origin="teacher_supplied",
                       reference_verified_by="shared_criterion_definitions",
                       constituent_scores=[dict(response_id=p["rid"], score=str(p["score"]),
                                                criterion_ids=p["ids"]) for p in selected],
-                      verification="Review-linked workbook scores; reviewer identities and source PDFs not independently authenticated"))
-    # Reviewed source rows not present in usable are not silently promoted.
-    usable_ids = {row["response_id"] for _, row in human}
-    for number, row in review_rows:
-        if row["response_id"] not in usable_ids:
-            reject("human319_review_only", f"{carrier.name}!krugrade-human-review success31:{number}",
-                   "not_in_audited_usable_sheet", response_id=row["response_id"], review_status=row["review_status"])
+                      verification="Explicit authorized-row scores; reviewer identities and source PDFs not independently authenticated"))
     return dict(input_hashes=hashes, definitions=definitions, candidates=candidates,
                 quarantine=quarantine, decisions=decisions, reference_manifest=reference_manifest)
 
@@ -334,8 +332,8 @@ def assign_groups(candidates, seed=SEED, trials=20000):
     groups = defaultdict(list)
     for c in candidates:
         groups[connected[c["group_id"]]].append(c)
-    human = [g for g, rows in groups.items() if all(c["label_origin"] == "human_derived" for c in rows)]
-    ai = [g for g, rows in groups.items() if all(c["label_origin"] == "ai_derived" for c in rows)]
+    human = [g for g, rows in groups.items() if all(c["source"] == "human319" for c in rows)]
+    ai = [g for g, rows in groups.items() if all(c["source"] == "zip320" for c in rows)]
     if len(human) + len(ai) != len(groups):
         raise ValueError("Cross-source linked component requires manual split review")
     if len(ai) < 2:
@@ -438,7 +436,7 @@ def prepare(raw_directory, *, seed=SEED):
             "partition": split, "connected_group_id": connected[c["group_id"]],
             "decision": "eligible_reserve_for_source_balance" if split == "reserve" else "active"})
     dataset = ExperimentDataset(provenance=DatasetProvenance(kind="real",
-        description="Mixed Signal 320 AI-derived and Signal 319 review-linked human-derived supervision; mixed metrics are not human grading accuracy.",
+        description="Mixed Signal 320 AI-derived and Signal 319 row-attributed supervision; mixed metrics are not human grading accuracy.",
         sources=("zip320", "human319")), development=tuple(partitions["development"]),
         validation=tuple(partitions["validation"]), heldout=tuple(partitions["test"]))
     summary = {}
@@ -459,8 +457,8 @@ def prepare(raw_directory, *, seed=SEED):
                     score_policy="disjoint complete human criterion covers summed; no score allocation or imputation"),
         summary=summary, rubric_definitions={q: r.model_dump(mode="json") for q, (_, r) in imported["definitions"].items()},
         lineage=lineage, eligibility_decisions=imported["decisions"],
-        caveats=["ZIP labels are AI-derived, including teacher-derived totals read by AI; never verified human ground truth.",
-                 "Excel labels accepted from non-stale approved/corrected review joins per user authorization; reviewer identities and PDFs are absent.",
+        caveats=["ZIP score authorship is assessed separately from OCR review.",
+                 "Excel supervision requires an explicit score origin on the authorized worksheet.",
                  "ta_output is a legacy numeric-reference field; interpret it with provenance.label_origin, not as certification of a TA label.",
                  "Do not pass validation or held-out records to Reflector/Refiner; only development belongs in OptimizationLoop.run.",
                  "No real-data optimization or evaluation has been performed. Future held-out reports must separate mixed/human/AI metrics."])
@@ -478,9 +476,13 @@ def load_prepared_partition(directory, split):
     path = Path(directory) / (split + ".jsonl")
     manifest = json.loads((Path(directory) / "manifest.json").read_text(encoding="utf-8"))
     content = path.read_bytes()
-    if digest(content) != manifest["partition_sha256"][split]:
+    hashes = manifest.get("partitions", manifest.get("partition_sha256", {}))
+    if digest(content) != hashes.get(split):
         raise ValueError("Prepared partition hash mismatch; do not use modified labels")
     records = tuple(cls.model_validate_json(line) for line in content.decode("utf-8").splitlines() if line.strip())
+    if "cohort_fingerprint" in manifest or manifest.get("input_hashes", {}).get(WORKBOOK) == WORKBOOK_SHA256:
+        from krugradeai.cohort import check_cohort
+        check_cohort(records, path, path.with_name("manifest.json"), {split})
     if any(r.provenance is None or r.provenance.label_origin is None for r in records):
         raise ValueError("Real-data partitions require explicit label provenance")
     if split == "validation" and any(r.provenance.label_origin != "human_derived" for r in records):
@@ -507,17 +509,14 @@ def write_prepared(dataset, manifest, quarantine, destination):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Prepare mixed-source data only; never runs an agent")
     parser.add_argument("--raw-dir", default="data/raw")
-    parser.add_argument("--output-dir", default="artifacts/real-mixed-v1")
-    parser.add_argument("--seed", default=SEED)
+    parser.add_argument("--output-dir", default="artifacts/authorized-usable-319-v3")
     args = parser.parse_args(argv)
     # Identify existing outputs before even reading source material.
     output = Path(args.output_dir)
     if output.exists() and any(output.iterdir()):
         parser.error(f"Existing output directory: {output.resolve()}; no files overwritten")
-    dataset, manifest, quarantine = prepare(args.raw_dir, seed=args.seed)
-    write_prepared(dataset, manifest, quarantine, args.output_dir)
-    print(canonical(manifest["summary"]))
-    print(f"Quarantine decisions: {len(quarantine)}; no grading or evaluation performed.")
+    from krugradeai.corrected_dataset import prepare as prepare_authorized
+    print(canonical(prepare_authorized(args.raw_dir, output)["assignments"]))
     return 0
 
 

@@ -1,0 +1,15 @@
+{
+  "dataset": "dataset.jsonl",
+  "split": "validation",
+  "provider": "mock",
+  "max_calls": 2,
+  "auto_retry": false,
+  "output_directory": "../../artifacts/public-evaluation",
+  "prompts": [
+    {
+      "name": "synthetic",
+      "file": "prompt.txt"
+    }
+  ],
+  "mock_responses": "responses.json"
+}

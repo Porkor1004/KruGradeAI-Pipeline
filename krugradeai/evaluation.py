@@ -7,6 +7,7 @@ from uuid import uuid4
 from typing import Literal
 
 from pydantic import Field, model_validator
+from krugradeai.cohort import check_cohort
 from krugradeai.artifact_paths import output_directory, claim_live_directory
 from krugradeai.prediction_reporting import prediction_report
 from krugradeai.codex_provider import CodexCLIProvider
@@ -28,6 +29,7 @@ from krugradeai.model_routing import ModelRoutes
 
 
 class EvaluationConfig(Contract):
+    cohort_manifest: Text | None = None
     dataset: Text
     rubric_file: Text
     prompt_file: Text
@@ -56,7 +58,7 @@ def load_config(path):
     data = EvaluationConfig.model_validate_json(path.read_bytes()).model_dump()
     if data["model"]:
         data["models"][data["role"]] = data["model"]
-    for key in ("dataset", "rubric_file", "prompt_file", "output_directory", "mock_responses"):
+    for key in ("cohort_manifest", "dataset", "rubric_file", "prompt_file", "output_directory", "mock_responses"):
         if data[key] is not None:
             data[key] = str((path.parent / data[key]).resolve())
     if data["executable"] and any(c in data["executable"] for c in ("/", "\\")):
@@ -94,6 +96,7 @@ def run(config_path, *, live=False, dry_run=False):
                     for line in snapshots[config.dataset].decode("utf-8").splitlines() if line.strip())
     if not records:
         raise ValueError("Empty dataset")
+    check_cohort(records, config.dataset, config.cohort_manifest, {"development", "validation"})
     _validate_unique_identities(records)
     definitions = {}
     for record in records:

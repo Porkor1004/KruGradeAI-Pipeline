@@ -9,9 +9,8 @@ artifacts/
 /data/
 /private-data/
 /local-config/
-# Keep the reviewed final prompt bundle; ignore ad-hoc regenerated exports.
-/exports/*
-!/exports/final-grader-prompts/
+# All locally generated prompt exports remain private.
+/exports/
 # Local credentials and machine-specific configuration.
 .env
 .env.*
@@ -26,3 +25,12 @@ htmlcov/
 
 # Local verification logs.
 *-tests.log
+
+# Private runtime configuration; portable templates live in examples/pipelines/.
+/configs/
+/output/
+/tmp/
+*.log
+auth.json
+credentials.json
+.secrets/

@@ -40,6 +40,12 @@ class PortableOptimizationTests(unittest.TestCase):
         self.assertEqual(plan['reserved_maximum_calls'],10)
         self.assertFalse((self.root/'output').exists())
 
+    def test_codex_temp_root_is_resolved_relative_to_config(self):
+        (self.root/'codex-temp').mkdir()
+        self.write_config(temp_root='codex-temp')
+        config=load_config(self.config)
+        self.assertEqual(config.temp_root,str(self.root/'codex-temp'))
+
     def test_complete_mock_three_agent_loop_preserves_data_no_evaluation(self):
         before=self.input.read_bytes()
         result=run(self.config)

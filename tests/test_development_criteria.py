@@ -26,7 +26,7 @@ from test_total_only_refinement import candidate
 
 def synthetic_sources(raw):
     fixture(raw)
-    archive_path = raw / "synthetic.zip"
+    archive_path = raw / "training-groups-signal320.zip"
     with zipfile.ZipFile(archive_path) as archive:
         members = {name: archive.read(name) for name in archive.namelist()}
     for name in list(members):
@@ -49,7 +49,7 @@ def synthetic_sources(raw):
         for name, value in members.items():
             archive.writestr(name, value)
     return {"zip": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
-            "human": hashlib.sha256((raw / "synthetic.xlsx").read_bytes()).hexdigest()}
+            "human": hashlib.sha256((raw / "Untitled spreadsheet (1).xlsx").read_bytes()).hexdigest()}
 
 
 class DevelopmentCriterionTests(unittest.TestCase):
@@ -77,10 +77,10 @@ class DevelopmentCriterionTests(unittest.TestCase):
                     criterion_ids=[c.id for c in r.rubric.criteria]))
             elif item["source"] == "human319" and r.question.id.endswith("p2"):
                 entries = []
-                for part, loc, reviewloc in zip(item["constituent_criteria"], item["locators"], item["review_locators"]):
+                for part, loc in zip(item["constituent_criteria"], item["locators"]):
                     entries.append(dict(criterion_id=part["criterion_ids"][0], source_response_id=part["response_id"],
                         source_question_id=r.question.id + "." + part["criterion_ids"][0].rsplit("-", 1)[1],
-                        score_cell=loc.replace(":", ":H"), review_score_cell=reviewloc.replace(":", ":D")))
+                        score_cell=loc.replace(":", ":H")))
                 audit["recoverable_human_criterion_evidence"].append(dict(record_id=r.id, evidence=entries))
         cls.audit_path = cls.root / "evidence.json"
         cls.audit_path.write_text(json.dumps(audit), encoding="utf-8")

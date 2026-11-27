@@ -1,0 +1,6 @@
+{
+  "output_root": "../../artifacts/private-training",
+  "max_iterations": 3,
+  "max_calls": 100,
+  "auto_retry": false
+}

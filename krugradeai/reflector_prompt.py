@@ -48,15 +48,23 @@ justify a rubric-consistent adaptation. Even total agreement can hide criterion 
 Report criterion differences for exactly the provided TA criterion labels. If
 labels are total-only, return an empty criterion_differences array; never fabricate
 TA criterion scores or infer exact criterion errors from a total discrepancy.
-With total-only labels, all grader_error findings must remain hypotheses. Clearly
-distinguish supported findings from hypotheses. Insufficient evidence, possible
+An exact criterion-score error requires an explicit criterion label.
+Total-only labels cannot support it. Criterion-neutral rubric-based findings must
+satisfy the independent evidence requirements below. Clearly distinguish supported
+findings from hypotheses. Insufficient evidence, possible
 TA/rubric inconsistencies and hypotheses require human review with reasons.
 
 Each finding must state a potential root cause, cite the relevant criterion when
 applicable and include verbatim evidence from student work and/or relevant rubric,
-grader rationale, reference solution or TA labels. A supported grader_error finding
-requires a known TA criterion label, a student-answer citation and a citation to
-that criterion's rubric definition. Quotes must be exact nonempty excerpts. For
+grader rationale, reference solution or TA labels. A criterion-level supported
+grader_error requires the matching supplied TA criterion label, a student-answer
+citation and a citation to that criterion's rubric definition. With total-only
+labels, criterion_differences must remain empty and no criterion score may be
+inferred. A criterion-neutral supported grader_error (criterion_id=null) is allowed
+only when exact student-answer and specific teacher-rubric evidence independently
+demonstrate a rubric-misaligned grading decision; do not attribute that conclusion
+to an unavailable criterion label or claim the total label proves the cause.
+Quotes must be exact nonempty excerpts. For
 rubric/grader_rationale sources specify criterion_id; quote their description or
 rationale respectively. For ta_label quote the exact decimal score string and
 specify criterion_id for a criterion label, or null for the total. Do not invent
@@ -94,16 +102,20 @@ cannot express all of them):
 - ANY hypothesis or ta_rubric_inconsistency/insufficient_evidence finding requires
   human_review_required=true AND at least one nonempty review_reasons string.
 - human_review_required=false requires review_reasons=[]; true requires reasons.
-- A supported grader_error requires a non-null adaptation_suggestion AND an
-  explicitly supplied reference criterion label. Total-only labels cannot support it.
+- A supported grader_error requires a non-null adaptation_suggestion. Criterion-level
+  findings require the explicitly supplied reference criterion label. With total-only
+  labels, a criterion-neutral finding may be supported only from specific, independently
+  sufficient student-answer and rubric evidence; otherwise keep it a hypothesis and
+  require review.
 - A supported ta_rubric_inconsistency requires a supplied criterion label, exact
   evidence of that label and the cited rubric requirement. Mere score disagreement
   is insufficient. Hypotheses remain review-required; never auto-convert them.
 - Do not infer reference criterion scores from totals, even when the rubric has
   only one criterion. Empty reference criterion_scores means criterion_differences=[].
-- For a nonzero total discrepancy with total-only labels, a compliant response
-  uses hypothesis findings, review=true and reasons, without claiming a definitive
-  criterion error. Request review instead of trying to make refinement possible.
+- A nonzero total discrepancy with total-only labels never authorizes criterion-score
+  inference. If no independently supported rubric-based explanation exists, use
+  hypothesis findings and require review. Do not force a supported finding to enable
+  refinement.
 - Known rubric IDs alone do not establish reference criterion labels. Quote exact
   excerpts, not paraphrases or JSON-escaped representations of the decoded text.
 Use the computed contract context below for numerical assertions. It does not
@@ -126,4 +138,19 @@ def build_reflector_prompt(request: ReflectorInput) -> str:
     context["criterion_label_provenance"] = [dict(criterion_id=c.criterion_id,
         label_origin=c.provenance.label_origin, operational_role=c.provenance.operational_role)
         for c in label.criterion_scores if getattr(c, "provenance", None) is not None]
+    derived = [c.criterion_id for c in label.criterion_scores if getattr(c, "provenance", None)
+               and c.provenance.source == "ta_total_derived_single_criterion"]
+    if derived:
+        context["ta_total_derived_single_criterion"] = derived
+        context["reference_interpretation"] = ("These scores are uniquely derived from the TA total; "
+                                               "do not describe them as separate TA criterion annotations.")
+    pseudo = {c.criterion_id:c.provenance.source for c in label.criterion_scores
+              if getattr(c, "provenance", None) and c.provenance.source in
+              ("zip_ai_generated_point_scores","ai_generated_criterion_hypothesis")}
+    if pseudo:
+        context["experimental_criterion_sources"] = pseudo
+        context["reference_interpretation"] = ("These operational criterion targets are AI-derived, "
+            "including when the original total is TA-scored. They are not teacher criterion annotations. "
+            "A supported grading error requires independently defensible answer and teacher-rubric evidence; "
+            "a difference from a proposed allocation alone is insufficient.")
     return REFLECTOR_PROMPT + "\nCOMPUTED_CONTRACT_CONTEXT\n" + json.dumps(context) + "\nINPUT_JSON\n" + request.model_dump_json()
