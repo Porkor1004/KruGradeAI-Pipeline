@@ -13,6 +13,7 @@ def main(argv=None):
     evaluate.add_argument('--resume')
     evaluate.add_argument('--inspect')
     evaluate.add_argument('--live',action='store_true')
+    evaluate.add_argument('--authorize-external-data',action='store_true',help='Explicitly authorize sending selected records to an external API')
     evaluate.add_argument('--validate-only',action='store_true')
     train=commands.add_parser('train',help='Optimize a reusable system prompt')
     train.add_argument('--dataset')
@@ -23,7 +24,7 @@ def main(argv=None):
     train.add_argument('--validate-only',action='store_true')
     for command in (train,evaluate):
         command.add_argument('--model',help='One-run primary role model')
-        command.add_argument('--provider',choices=['codex_cli','mock','schema_mock'])
+        command.add_argument('--provider',choices=['codex_cli','mock','schema_mock']+(['openrouter'] if command is evaluate else []))
         command.add_argument('--reasoning-effort',choices=['none','minimal','low','medium','high','xhigh','max'])
         command.add_argument('--timeout-seconds',type=float)
         command.add_argument('--show-model-config',action='store_true')
@@ -62,8 +63,11 @@ def main(argv=None):
                 config=load_config(args.config,overrides=overrides) if args.config else None
                 if args.validate_only:
                     if config is None:parser.error('--validate-only requires --config')
-                    rows,result=load_records(config)
-                else:result=run(config,resume=args.resume,live=args.live)
+                    if config.provider=='openrouter':
+                        from krugradeai.evaluation_runner import validate_evaluation
+                        result=validate_evaluation(config)
+                    else:rows,result=load_records(config)
+                else:result=run(config,resume=args.resume,live=args.live,authorize_external_data=args.authorize_external_data)
         elif args.command=='train':
             if not args.dataset and not args.resume: parser.error('--dataset or --resume is required')
             config=load_training_config(args.config,overrides=overrides) if args.config or not args.resume else None

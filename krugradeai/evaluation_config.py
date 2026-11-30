@@ -8,6 +8,8 @@ from krugradeai.models import Contract, Text
 from krugradeai.model_routing import ModelRoutes
 from krugradeai.model_configuration import RoleSettings, environment, model_fields, validate_routes
 from krugradeai.training_data import read_rows, normalize, canonical, digest, identity_keys
+from krugradeai.openrouter_provider import OpenRouterSettings
+from krugradeai.openrouter_evaluation import EvaluationOpenRouterSettings
 
 
 class PromptVariant(Contract):
@@ -27,12 +29,15 @@ class PromptVariant(Contract):
 
 
 class EvaluationConfig(Contract):
+    dataset_subject: Text | None = None
     dataset: str
     split: Literal['development', 'validation']
     prompts: list[PromptVariant] = Field(min_length=1)
     model: Text = Field(default_factory=lambda: ModelRoutes().evaluation_grader)
-    provider: Literal['codex_cli', 'mock'] = 'codex_cli'
+    provider: Literal['codex_cli', 'mock', 'openrouter'] = 'codex_cli'
+    openrouter: OpenRouterSettings | EvaluationOpenRouterSettings | None = None
     experiment_type: Literal['prompt_comparison', 'model_comparison'] = 'prompt_comparison'
+    pilot_profile: Literal['human_reference_five'] | None = None
     max_calls: int = Field(default=40, ge=1)
     output_directory: str = 'artifacts/evaluation-runs'
     failure_policy: Literal['continue', 'stop'] = 'continue'
@@ -48,6 +53,10 @@ class EvaluationConfig(Contract):
 
     @model_validator(mode='after')
     def check(self):
+        if self.provider=='openrouter' and self.openrouter is None:
+            self.openrouter=EvaluationOpenRouterSettings()
+        if self.provider=='openrouter' and isinstance(self.openrouter,OpenRouterSettings) and self.openrouter.synthetic_only:
+            raise ValueError('Evaluation requires non-synthetic OpenRouter spending settings')
         if len({p.name for p in self.prompts}) != len(self.prompts):
             raise ValueError('Prompt variant names must be unique')
         for model in [self.model, *(p.model for p in self.prompts if p.model)]:
@@ -62,9 +71,19 @@ class EvaluationConfig(Contract):
 
 def load_config(path, *, env=None, overrides=None):
     path=Path(path).resolve(); base=path.parent
-    variables=environment(base,env)
     explicit=json.loads(path.read_text(encoding='utf-8-sig'))
+    process=os.environ if env is None else env
+    selected_provider=(overrides or {}).get('provider',explicit.get('provider',process.get('LLM_PROVIDER')))
+    if selected_provider=='openrouter':
+        # Routing settings only. Credentials/dotenv remain unread until live generate().
+        keys=['LLM_PROVIDER','LLM_TIMEOUT_SECONDS','REASONING_EFFORT','EVALUATION_MODEL',
+              'EVALUATION_TIMEOUT_SECONDS','EVALUATION_REASONING_EFFORT']
+        variables={k:process[k] for k in keys if k in process}
+    else: variables=environment(base,env)
     data=model_fields(variables,explicit,'evaluation',overrides)
+    if data.get('openrouter'):
+        for field in ('key_file','budget_directory'):
+            if data['openrouter'].get(field):data['openrouter'][field]=str((base/data['openrouter'][field]).resolve())
     for field in ('dataset','output_directory','temp_root','mock_responses'):
         if data.get(field):data[field]=str((base/data[field]).resolve())
     if data.get('executable') and any(c in data['executable'] for c in ('/','\\')):
@@ -79,6 +98,12 @@ def load_records(config):
     raw,sources=read_rows(config.dataset)
     selected={}; identities={}; rubrics={}
     for original in raw:
+        if config.dataset_subject:
+            declared=original.get('subject')
+            question_id=original.get('question',{}).get('id','')
+            declared=declared or (question_id.split('::',1)[0] if '::' in question_id else None)
+            if declared and declared!=config.dataset_subject:raise ValueError('Configured dataset subject conflicts with record')
+            original=dict(original,subject=config.dataset_subject)
         r=normalize(original)
         if r['split'] is None:r['split']=config.split
         if r['split']!=config.split:continue

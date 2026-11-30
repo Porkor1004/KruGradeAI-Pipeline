@@ -179,3 +179,12 @@ dataset tests and experiment artifacts are not included in the public checkout.
 
 
 See [shared model configuration](model_configuration.md) for environment variables and CLI overrides.
+
+## OpenRouter evaluation
+
+OpenRouter is available only for evaluation, with per-variant models, structured
+JSON, explicit external-data authorization, and no automatic retries or fallback.
+See the [model pilot setup](openrouter-model-benchmark.md) for private key handling,
+the five-record public template, validation-only and eventual live commands,
+metadata artifacts, and the guarded offline test command. Validation does not
+read API credentials or contact OpenRouter. Training behavior is unchanged.

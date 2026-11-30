@@ -56,8 +56,9 @@ then process environment, then the adjacent `.env`, then defaults. See
 [model configuration](docs/model_configuration.md) for role routing and timeouts.
 
 Live Codex execution requires a separately installed and authenticated Codex CLI,
-available model IDs, and explicit `--live`. An API-key provider and OpenRouter
-integration are not included. The offline examples explicitly select mock runtimes.
+available model IDs, and explicit `--live`. OpenRouter is additionally supported
+for evaluation only; see the [ten-call model pilot](docs/openrouter-model-benchmark.md).
+The offline examples explicitly select mock runtimes.
 
 ## Original Company Prompt comparison
 

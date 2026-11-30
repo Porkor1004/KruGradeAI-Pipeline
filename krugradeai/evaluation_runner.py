@@ -39,7 +39,7 @@ def writer_lock(directory):
 def code_hashes():
     names=('evaluation_runner.py','evaluation_config.py','evaluation_adapters.py','evaluation_metrics.py',
            'training_data.py','training.py','metrics.py','models.py','optimization_models.py',
-           'codex_provider.py','model_configuration.py','model_routing.py','system_prompt_export.py','grader.py')
+           'codex_provider.py','openrouter_provider.py','openrouter_evaluation.py','openrouter_benchmark.py','model_configuration.py','model_routing.py','system_prompt_export.py','grader.py')
     return {name:digest(Path(__file__).with_name(name).read_bytes()) for name in names}
 
 
@@ -112,7 +112,8 @@ def _report(directory,manifest,state):
     return dict(status=status,experiment_id=manifest['experiment_id'],run_directory=str(directory),
         created_at=manifest['created_at'],updated_at=now(),experiment_type=config.experiment_type,
         provider=config.provider,identity_status=identity,attempts=len(entries),max_calls=config.max_calls,
-        model_settings=dict(resolve_route(config,'evaluation_grader').model_dump(mode='json'),sandbox='read-only'),
+        model_settings=dict(resolve_route(config,'evaluation_grader').model_dump(mode='json'),sandbox='read-only' if config.provider=='codex_cli' else None),
+        usage_by_variant={p['name']:usage_summary([e for e in entries if e['variant']==p['name']]) for p in variants},
         dataset=dataset,variants=[{k:v for k,v in p.items() if k!='text'} for p in variants],
         model_identities=[dict(requested_model=e['requested_model'],effective_model=e.get('effective_model'),
             identity_status='FAILED' if e['status']=='failed' else ('VERIFIED' if e.get('effective_model') else 'UNVERIFIED')) for e in entries],
@@ -126,7 +127,36 @@ def inspect_evaluation(path):
     return _report(directory,manifest,state)
 
 
-def run(config=None,*,resume=None,live=False,provider_factory=None):
+def validate_evaluation(config):
+    """Read data/prompt snapshots only; never construct a provider or read credentials."""
+    rows,metadata=load_records(config);variants=resolve_prompts(config)
+    if config.pilot_profile:
+        from krugradeai.openrouter_benchmark import validate_pilot
+        validate_pilot(config,rows,variants)
+    return dict(metadata,status='validated_offline',planned_calls=len(rows)*len(variants),max_calls=config.max_calls,
+        prompt_hashes={v['name']:v['prompt_sha256'] for v in variants},
+        requested_models={v['name']:v['requested_model'] for v in variants},credentials_accessed=False,
+        network_requests=0,pilot_profile=config.pilot_profile)
+
+
+def usage_summary(entries):
+    from decimal import Decimal
+    usage=[e['usage'] for e in entries if e.get('usage')]
+    costs=[e.get('cost_usd') if e.get('cost_usd') is not None else (e.get('usage') or {}).get('cost_usd') for e in entries]
+    cost_total=sum((Decimal(c) for c in costs if c is not None),Decimal(0))
+    complete_tokens=len(usage)==len(entries) and all(
+        u.get(k) is not None for u in usage for k in ('prompt_tokens','completion_tokens','total_tokens'))
+    known=complete_tokens and all(c is not None for c in costs)
+    def tokens(name):
+        return sum(u[name] for u in usage) if len(usage)==len(entries) and all(u.get(name) is not None for u in usage) else None
+    return dict(attempts=len(entries),accounted_attempts=len(usage),complete_accounting=known,
+        actual_cost_usd=str(cost_total) if all(c is not None for c in costs) else None,
+        known_cost_usd=str(cost_total),
+        prompt_tokens=tokens('prompt_tokens'),completion_tokens=tokens('completion_tokens'),
+        total_latency_seconds=sum(e.get('latency_seconds') or (e.get('usage') or {}).get('latency_seconds',0) for e in entries))
+
+
+def run(config=None,*,resume=None,live=False,provider_factory=None,authorize_external_data=False):
     if resume:
         directory=Path(resume).resolve();manifest,state=_verify(directory)
         stored,rows,variants,dataset=_inputs(directory)
@@ -136,8 +166,12 @@ def run(config=None,*,resume=None,live=False,provider_factory=None):
     else:
         config=EvaluationConfig.model_validate(config)
         rows,dataset=load_records(config);variants=resolve_prompts(config)
+        if config.pilot_profile:
+            from krugradeai.openrouter_benchmark import validate_pilot
+            validate_pilot(config,rows,variants)
         directory=Path(config.output_directory).resolve()/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid4().hex[:10])
-        if config.provider=='codex_cli' and not live:raise ValueError('Live evaluation requires --live')
+        if config.provider in ('codex_cli','openrouter') and not live:raise ValueError('Live evaluation requires --live')
+        if config.provider=='openrouter' and not authorize_external_data:raise ValueError('External student-data authorization is required')
         directory.mkdir(parents=True,exist_ok=False)
         inputs=dict(config=config.model_dump(mode='json'),rows=rows,variants=variants,dataset=dataset)
         if config.mock_responses:
@@ -148,7 +182,11 @@ def run(config=None,*,resume=None,live=False,provider_factory=None):
         write_json(directory/'manifest.json',seal(manifest))
         state=dict(experiment_id=directory.name,entries=[],outcomes={})
         write_json(directory/'checkpoint.json',seal(state))
-    if config.provider=='codex_cli' and not live:raise ValueError('Live resume requires --live')
+    if config.pilot_profile:
+        from krugradeai.openrouter_benchmark import validate_pilot
+        validate_pilot(config,rows,variants)
+    if config.provider in ('codex_cli','openrouter') and not live:raise ValueError('Live resume requires --live')
+    if config.provider=='openrouter' and not authorize_external_data:raise ValueError('External student-data authorization is required')
     if provider_factory is not None and config.provider!='mock':raise ValueError('Injected providers require mock configuration')
     with writer_lock(directory):
         # Re-read only after acquiring the writer lock, preventing stale concurrent resume.
@@ -181,14 +219,16 @@ def run(config=None,*,resume=None,live=False,provider_factory=None):
                     entry=dict(provider=route.provider,resolved_configuration=route.model_dump(mode='json'),role=route.role,key=key,variant=variant['name'],record_id=row['id'],requested_model=variant['requested_model'],
                         effective_model=None,identity_status='UNVERIFIED',request_sha256=request_hash,status='started',started_at=now())
                     state['entries'].append(entry);existing[key]=entry;save()
+                    provider=None
                     try:
                         if provider_factory:provider=provider_factory(variant,config,directory)
-                        elif config.provider=='codex_cli':
+                        elif config.provider in ('codex_cli','openrouter'):
                             from krugradeai.model_configuration import create_provider
                             company=variant['adapter']=='company_question_v1'
                             provider=create_provider(config,'evaluation_grader',model=variant['requested_model'],
                                 transport_role='company_evaluator' if company else 'evaluation_grader',
                                 output_model=CompanyOutput if company else None,invocation_log=directory/'invocations.jsonl')
+                            if config.provider=='openrouter':provider.system_prompt=variant['text']
                         else:provider=None
                         if provider:raw=provider.generate(request)
                         else:
@@ -196,12 +236,22 @@ def run(config=None,*,resume=None,live=False,provider_factory=None):
                             raw=mocks[variant['name']][row['id']]
                             if not isinstance(raw,str):raw=canonical(raw)
                         entry.update(status='completed',response=raw,response_sha256=digest(raw),
+                                     usage=getattr(provider,'last_usage',None),
+                                     reported_model=getattr(provider,'reported_model',None),
+                                     provider_attribution=getattr(provider,'last_provider',None),request_id=getattr(provider,'last_request_id',None),
+                                     cost_usd=getattr(provider,'last_cost_usd',None),latency_seconds=getattr(provider,'last_latency_seconds',None),
                                      identity_status='VERIFIED' if getattr(provider,'effective_model',None) else 'UNVERIFIED',
                                      effective_model=getattr(provider,'effective_model',None),finished_at=now())
                     except Exception as error:
                         from krugradeai.codex_provider import CodexOutputError
+                        from krugradeai.openrouter_evaluation import OpenRouterResponseError
                         entry.update(status='failed',identity_status='FAILED',error_type=type(error).__name__,
-                                     outcome_status='invalid' if isinstance(error,CodexOutputError) else 'provider_failure',
+                                     effective_model=getattr(provider,'effective_model',None),
+                                     usage=getattr(provider,'last_usage',None),
+                                     reported_model=getattr(provider,'reported_model',None),
+                                     provider_attribution=getattr(provider,'last_provider',None),request_id=getattr(provider,'last_request_id',None),
+                                     cost_usd=getattr(provider,'last_cost_usd',None),latency_seconds=getattr(provider,'last_latency_seconds',None),
+                                     outcome_status='invalid' if isinstance(error,(CodexOutputError,OpenRouterResponseError)) else 'provider_failure',
                                      failure_category=getattr(error,'stage',type(error).__name__),finished_at=now())
                     save()
                 if entry['status']!='completed':
@@ -214,6 +264,8 @@ def run(config=None,*,resume=None,live=False,provider_factory=None):
                     except (ValueError,TypeError,KeyError) as error:
                         state['outcomes'][key]=dict(base,status='invalid',failure_category=type(error).__name__)
                 save()
+                if config.provider=='openrouter' and state['outcomes'][key]['status'] in ('provider_failure','invalid'):
+                    return finish()
                 if config.failure_policy=='stop' and state['outcomes'][key]['status'] in ('provider_failure','invalid'):
                     return finish()
         return finish()

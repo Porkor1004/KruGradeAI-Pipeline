@@ -1,0 +1,27 @@
+{
+  "provider": "openrouter",
+  "openrouter": {
+    "mode": "evaluation",
+    "key_file": "../../configs/.env",
+    "max_tokens": 2048,
+    "allow_fallbacks": false,
+    "auto_retry": false
+  },
+  "dataset": "../../private-data/authorized-v3-development.jsonl",
+  "dataset_subject": "Signals and Systems",
+  "split": "development",
+  "pilot_profile": "human_reference_five",
+  "experiment_type": "model_comparison",
+  "model": "google/gemini-3.8-flash",
+  "prompts": [
+    {"name": "gemini", "model": "google/gemini-3.8-flash", "file": "../../local-config/openrouter-benchmark/frozen-v3.txt", "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"},
+    {"name": "glm", "model": "z-ai/glm-5.3-flash", "file": "../../local-config/openrouter-benchmark/frozen-v3.txt", "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"}
+  ],
+  "record_ids": ["PRIVATE_DEVELOPMENT_ID_1", "PRIVATE_DEVELOPMENT_ID_2", "PRIVATE_DEVELOPMENT_ID_3", "PRIVATE_DEVELOPMENT_ID_4", "PRIVATE_DEVELOPMENT_ID_5"],
+  "limit": 5,
+  "max_calls": 10,
+  "auto_retry": false,
+  "timeout_seconds": 120,
+  "failure_policy": "stop",
+  "output_directory": "../../artifacts/openrouter-model-benchmark-runs"
+}
