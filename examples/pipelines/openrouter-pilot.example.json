@@ -5,7 +5,163 @@
     "key_file": "../../configs/.env",
     "max_tokens": 2048,
     "allow_fallbacks": false,
-    "auto_retry": false
+    "auto_retry": false,
+    "budget_approved": false,
+    "max_cost_usd": null,
+    "ledger_path": "../../artifacts/openrouter-pilot-budget/budget.sqlite3",
+    "max_input_tokens": null,
+    "model_pricing": {
+      "google/gemini-3.8-flash": {
+        "input_usd_per_million": null,
+        "output_usd_per_million": null,
+        "pricing_source": null,
+        "pricing_verified_at": null,
+        "input_bound_source": null,
+        "input_overhead_tokens": null,
+        "utf8_bound_verified": false,
+        "evidence": {
+          "input_pricing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "output_pricing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "tokenizer": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "framing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "additional_billables": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          }
+        }
+      },
+      "z-ai/glm-5.3-flash": {
+        "input_usd_per_million": null,
+        "output_usd_per_million": null,
+        "pricing_source": null,
+        "pricing_verified_at": null,
+        "input_bound_source": null,
+        "input_overhead_tokens": null,
+        "utf8_bound_verified": false,
+        "evidence": {
+          "input_pricing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "output_pricing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "tokenizer": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "framing": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          },
+          "additional_billables": {
+            "source": null,
+            "model_id": null,
+            "provider_scope": null,
+            "claims": {},
+            "verified_at": null,
+            "valid_until": null,
+            "operator_approved": false,
+            "reviewed_by": null,
+            "reviewed_at": null
+          }
+        }
+      }
+    },
+    "provider_spending_protection": {
+      "cap_usd": null,
+      "scope_label": null,
+      "non_resetting": false,
+      "covers_all_billable_usage": false,
+      "evidence": {
+        "source": null,
+        "model_id": null,
+        "provider_scope": null,
+        "claims": {},
+        "verified_at": null,
+        "valid_until": null,
+        "operator_approved": false,
+        "reviewed_by": null,
+        "reviewed_at": null
+      },
+      "credential_sha256": null
+    }
   },
   "dataset": "../../private-data/authorized-v3-development.jsonl",
   "dataset_subject": "Signals and Systems",
@@ -14,10 +170,26 @@
   "experiment_type": "model_comparison",
   "model": "google/gemini-3.8-flash",
   "prompts": [
-    {"name": "gemini", "model": "google/gemini-3.8-flash", "file": "../../local-config/openrouter-benchmark/frozen-v3.txt", "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"},
-    {"name": "glm", "model": "z-ai/glm-5.3-flash", "file": "../../local-config/openrouter-benchmark/frozen-v3.txt", "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"}
+    {
+      "name": "gemini",
+      "model": "google/gemini-3.8-flash",
+      "file": "../../local-config/openrouter-benchmark/frozen-v3.txt",
+      "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"
+    },
+    {
+      "name": "glm",
+      "model": "z-ai/glm-5.3-flash",
+      "file": "../../local-config/openrouter-benchmark/frozen-v3.txt",
+      "sha256": "449769f78905c5f93f7b50a7339ea75e93a36e103f257294cc86f177b90722a4"
+    }
   ],
-  "record_ids": ["PRIVATE_DEVELOPMENT_ID_1", "PRIVATE_DEVELOPMENT_ID_2", "PRIVATE_DEVELOPMENT_ID_3", "PRIVATE_DEVELOPMENT_ID_4", "PRIVATE_DEVELOPMENT_ID_5"],
+  "record_ids": [
+    "PRIVATE_DEVELOPMENT_ID_1",
+    "PRIVATE_DEVELOPMENT_ID_2",
+    "PRIVATE_DEVELOPMENT_ID_3",
+    "PRIVATE_DEVELOPMENT_ID_4",
+    "PRIVATE_DEVELOPMENT_ID_5"
+  ],
   "limit": 5,
   "max_calls": 10,
   "auto_retry": false,

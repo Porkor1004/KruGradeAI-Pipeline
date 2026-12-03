@@ -15,6 +15,8 @@ def main(argv=None):
     evaluate.add_argument('--live',action='store_true')
     evaluate.add_argument('--authorize-external-data',action='store_true',help='Explicitly authorize sending selected records to an external API')
     evaluate.add_argument('--validate-only',action='store_true')
+    evaluate.add_argument('--only-model',help='Execute only this existing model variant; preserve all other checkpoints')
+    evaluate.add_argument('--stop-after-records',type=int,help='Pause at this record index (first model only in model-major order); resume preserves the full config')
     train=commands.add_parser('train',help='Optimize a reusable system prompt')
     train.add_argument('--dataset')
     train.add_argument('--config',help='JSON config; relative paths resolve beside this file')
@@ -67,7 +69,7 @@ def main(argv=None):
                         from krugradeai.evaluation_runner import validate_evaluation
                         result=validate_evaluation(config)
                     else:rows,result=load_records(config)
-                else:result=run(config,resume=args.resume,live=args.live,authorize_external_data=args.authorize_external_data)
+                else:result=run(config,resume=args.resume,live=args.live,authorize_external_data=args.authorize_external_data,stop_after_records=args.stop_after_records,only_model=args.only_model)
         elif args.command=='train':
             if not args.dataset and not args.resume: parser.error('--dataset or --resume is required')
             config=load_training_config(args.config,overrides=overrides) if args.config or not args.resume else None
