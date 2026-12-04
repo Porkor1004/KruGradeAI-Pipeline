@@ -19,7 +19,7 @@ class RoleSettings(Contract):
 class ResolvedRoute(Contract):
     role: Literal['grader','reflector','refiner','evaluation_grader','validation_grader','heldout_grader']
     model: str
-    provider: Literal['codex_cli','mock','schema_mock']
+    provider: Literal['codex_cli','mock','schema_mock','openrouter']
     timeout_seconds: float = Field(gt=0,allow_inf_nan=False)
     reasoning_effort: Literal['none','minimal','low','medium','high','xhigh','max'] | None = None
     auto_retry: Literal[False] = False
@@ -29,7 +29,7 @@ class ResolvedRoute(Contract):
         if not self.model or self.model.startswith('-') or any(c.isspace() for c in self.model):
             raise ValueError('Invalid requested model identifier')
         if self.model.startswith(('sk-','Bearer')):raise ValueError('Credential is not a model identifier')
-        if self.provider!='codex_cli' and self.reasoning_effort is not None:
+        if self.provider not in ('codex_cli','openrouter') and self.reasoning_effort is not None:
             raise ValueError('Reasoning effort requires a supporting provider')
         return self
 
@@ -117,6 +117,18 @@ def validate_routes(config):
 
 def create_provider(config,role,*,invocation_log,output_model=None,model=None,transport_role=None):
     route=resolve_route(config,role,model)
+    if route.provider=='openrouter':
+        if role!='evaluation_grader':raise ValueError('OpenRouter is evaluation-only')
+        from krugradeai.openrouter_evaluation import EvaluationOpenRouterSettings, EvaluationOpenRouterProvider
+        if isinstance(config.openrouter,EvaluationOpenRouterSettings):
+            return EvaluationOpenRouterProvider(model=route.model,settings=config.openrouter,role=role,
+                invocation_log=invocation_log,timeout_seconds=route.timeout_seconds,reasoning_effort=route.reasoning_effort,
+                output_model=output_model,unwrap=output_model is None)
+        from krugradeai.openrouter_provider import OpenRouterProvider
+        from krugradeai.grader import CLIGraderResponse
+        return OpenRouterProvider(model=route.model,settings=config.openrouter,role=role,
+            invocation_log=invocation_log,timeout_seconds=route.timeout_seconds,reasoning_effort=route.reasoning_effort,
+            output_model=output_model or CLIGraderResponse,unwrap=output_model is None)
     if route.provider=='schema_mock':
         from krugradeai.schema_mock import SchemaMockProvider
         provider=SchemaMockProvider('grader' if role=='validation_grader' else role)
